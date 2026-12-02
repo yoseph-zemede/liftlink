@@ -96,9 +96,27 @@ api/_server/            compiled server (commit this)
 render.yaml, vercel.json  host settings
 ```
 
+## What the app does today
+
+**Trainee**
+- Train tab: today's routine is one tap away, prefilled with what you lifted last time. Warm-up sets (tap the set number)
+  never count toward records. A rest timer starts when you finish a working set. Finished workouts are saved on the
+  device first, so a dropped connection never loses one, and a summary shows any new personal records.
+- Plan tab: build routines with sets, target reps/weight, rest time and a weekday; edit, reorder and delete them.
+  Routines assigned by a trainer show up here too.
+- Progress tab: weekly activity, 30-day totals, personal records, a strength chart per lift (estimated 1RM, or reps for
+  bodyweight moves), workout history, and a body-weight trend.
+- Coach tab: choose exactly what each trainer can see (workouts, body weight, photos) and end the link at any time.
+
+**Trainer**
+- Invite clients with a link, see who trained this week, read their workouts and leave comments.
+- Assign any of your routines to a client; it is copied to them, so later edits never rewrite their history.
+- The bot messages you when a client finishes a workout or sets a record.
+
 ## Next up
 
-1. Routine builder and weekly schedule, plus a screen for assigning routines to clients
-2. Guided workout: prefill from last session, rest timer, Telegram's native main button
-3. Stats: e1RM curves, heatmap, muscle map, body weight chart
-4. Progress photos, gyms and plate math, imports from Strong/Hevy/FitNotes
+1. Progress photos and trainer-side charts for a client's lifts and body weight
+2. Multi-week programs with progression rules (add weight when all reps are hit)
+3. Plate math and gym equipment settings, kg/lb switch
+4. Imports from Strong/Hevy/FitNotes, CSV export
+5. Trainer notes per client, supersets, exercise media

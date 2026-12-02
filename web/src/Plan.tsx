@@ -1,0 +1,136 @@
+import { useEffect, useState } from 'react';
+import { api } from './api';
+import { Picker, type Exercise } from './Picker';
+import type { Routine, SetType } from './draft';
+
+const DAYS: [number, string][] = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [0, 'Sun']];
+const dayName = (d: number | null) => DAYS.find(([v]) => v === d)?.[1];
+
+interface EdSet { set_type: SetType; reps: string; weight: string }
+interface EdExercise { exercise_id: string; name: string; kind: string; rest: string; sets: EdSet[] }
+interface Editing { id: string | null; name: string; weekday: number | null; exercises: EdExercise[] }
+
+const num = (v: string) => (v.trim() === '' || Number.isNaN(Number(v)) ? null : Number(v));
+
+function fromRoutine(r: Routine): Editing {
+  return {
+    id: r.id, name: r.name, weekday: r.weekday,
+    exercises: r.exercises.map((e) => ({
+      exercise_id: e.exercise_id, name: e.exercise_name, kind: e.kind, rest: e.rest_seconds == null ? '' : String(e.rest_seconds),
+      sets: e.sets.map((s) => ({ set_type: s.set_type, reps: s.target_reps == null ? '' : String(s.target_reps), weight: s.target_weight == null ? '' : String(s.target_weight) })),
+    })),
+  };
+}
+
+function Editor({ initial, onClose }: { initial: Editing; onClose: (saved: boolean) => void }) {
+  const [ed, setEd] = useState<Editing>(initial);
+  const [picking, setPicking] = useState(false);
+  const [err, setErr] = useState('');
+  const [saving, setSaving] = useState(false);
+  const update = (fn: (e: Editing) => void) => setEd((cur) => { const c = structuredClone(cur); fn(c); return c; });
+
+  async function save() {
+    if (!ed.name.trim()) { setErr('Give the routine a name.'); return; }
+    if (ed.exercises.length === 0) { setErr('Add at least one exercise.'); return; }
+    const body = {
+      name: ed.name.trim(),
+      weekday: ed.weekday,
+      exercises: ed.exercises.map((e) => ({
+        exercise_id: e.exercise_id,
+        rest_seconds: num(e.rest),
+        sets: e.sets.map((s) => ({ set_type: s.set_type, target_reps: num(s.reps), target_weight: num(s.weight) })),
+      })),
+    };
+    setSaving(true); setErr('');
+    try {
+      if (ed.id) await api(`/routines/${ed.id}`, { method: 'PUT', body });
+      else await api('/routines', { body });
+      onClose(true);
+    } catch (e) { setErr((e as Error).message); setSaving(false); }
+  }
+
+  const add = (e: Exercise) => {
+    setPicking(false);
+    update((d) => { d.exercises.push({ exercise_id: e.id, name: e.name, kind: e.kind, rest: '', sets: [1, 2, 3].map(() => ({ set_type: 'normal' as const, reps: '', weight: '' })) }); });
+  };
+  const move = (i: number, by: number) => update((d) => { const [x] = d.exercises.splice(i, 1); d.exercises.splice(i + by, 0, x); });
+
+  return (
+    <section>
+      <div className="row"><button className="ghost" onClick={() => onClose(false)}>Cancel</button></div>
+      <input className="title" placeholder="Routine name, e.g. Push A" value={ed.name} onChange={(e) => update((d) => { d.name = e.target.value; })} aria-label="Routine name" />
+
+      <p className="muted">Day (optional)</p>
+      <div className="chips" role="group" aria-label="Day of the week">
+        {DAYS.map(([v, label]) => (
+          <button key={v} className="chip" aria-pressed={ed.weekday === v} onClick={() => update((d) => { d.weekday = d.weekday === v ? null : v; })}>{label}</button>
+        ))}
+      </div>
+
+      {ed.exercises.map((ex, i) => (
+        <div className="card" key={ex.exercise_id + i}>
+          <h3>{ex.name}</h3>
+          <div className="plan-set head-row" aria-hidden="true"><span>Set</span><span>Reps</span><span>Weight</span><span /></div>
+          {ex.sets.map((s, j) => (
+            <div className="plan-set" key={j}>
+              <button className={`n ${s.set_type === 'warmup' ? 'warm' : ''}`} aria-label={`Set ${j + 1}, ${s.set_type === 'warmup' ? 'warm-up' : 'working'}. Tap to switch`}
+                onClick={() => update((d) => { d.exercises[i].sets[j].set_type = s.set_type === 'warmup' ? 'normal' : 'warmup'; })}>{s.set_type === 'warmup' ? 'W' : j + 1}</button>
+              <input inputMode="numeric" placeholder="reps" value={s.reps} aria-label={`Set ${j + 1} target reps`} onChange={(e) => update((d) => { d.exercises[i].sets[j].reps = e.target.value; })} />
+              <input inputMode="decimal" placeholder="optional" value={s.weight} aria-label={`Set ${j + 1} target weight`} onChange={(e) => update((d) => { d.exercises[i].sets[j].weight = e.target.value; })} />
+              <button className="ghost" aria-label={`Remove set ${j + 1}`} onClick={() => update((d) => { d.exercises[i].sets.splice(j, 1); })}>✕</button>
+            </div>
+          ))}
+          <div className="row">
+            <button className="ghost" onClick={() => update((d) => { const l = d.exercises[i].sets.at(-1); d.exercises[i].sets.push({ set_type: 'normal', reps: l?.reps ?? '', weight: l?.weight ?? '' }); })}>Add set</button>
+            <label className="inline">Rest <input inputMode="numeric" className="narrow" placeholder="90" value={ex.rest} aria-label="Rest seconds" onChange={(e) => update((d) => { d.exercises[i].rest = e.target.value; })} /> s</label>
+          </div>
+          <div className="row">
+            <button className="ghost" disabled={i === 0} onClick={() => move(i, -1)} aria-label="Move up">Up</button>
+            <button className="ghost" disabled={i === ed.exercises.length - 1} onClick={() => move(i, 1)} aria-label="Move down">Down</button>
+            <button className="ghost danger" onClick={() => update((d) => { d.exercises.splice(i, 1); })}>Remove</button>
+          </div>
+        </div>
+      ))}
+
+      <button className="secondary" onClick={() => setPicking(true)}>Add exercise</button>
+      {err && <p className="notice">{err}</p>}
+      <button className="primary" disabled={saving} onClick={save}>{saving ? 'Saving…' : 'Save routine'}</button>
+      {picking && <Picker onClose={() => setPicking(false)} onPick={add} />}
+    </section>
+  );
+}
+
+export function Plan() {
+  const [routines, setRoutines] = useState<Routine[] | null>(null);
+  const [editing, setEditing] = useState<Editing | null>(null);
+  const [err, setErr] = useState('');
+  const load = () => api<Routine[]>('/routines').then(setRoutines).catch((e: Error) => setErr(e.message));
+  useEffect(() => { void load(); }, []);
+
+  async function remove(r: Routine) {
+    if (!confirm(`Delete “${r.name}”? Past workouts stay in your history.`)) return;
+    await api(`/routines/${r.id}`, { method: 'DELETE' }).catch((e: Error) => setErr(e.message));
+    void load();
+  }
+
+  if (editing) return <Editor initial={editing} onClose={(saved) => { setEditing(null); if (saved) void load(); }} />;
+  return (
+    <section>
+      <h2>Your routines</h2>
+      {err && <p className="notice">{err}</p>}
+      {routines && routines.length === 0 && <p className="muted">No routines yet. Build one and it appears on the Train tab, prefilled from your last session.</p>}
+      {routines?.map((r) => (
+        <div className="card" key={r.id}>
+          <h3>{r.name} {r.weekday != null && <span className="tag">{dayName(r.weekday)}</span>}</h3>
+          {r.assigned_by_name && <p className="muted">Assigned by {r.assigned_by_name}</p>}
+          <p className="muted">{r.exercises.map((e) => e.exercise_name).join(' · ') || 'No exercises'}</p>
+          <div className="row">
+            <button className="ghost" onClick={() => setEditing(fromRoutine(r))}>Edit</button>
+            <button className="ghost danger" onClick={() => remove(r)}>Delete</button>
+          </div>
+        </div>
+      ))}
+      <button className="primary" onClick={() => setEditing({ id: null, name: '', weekday: null, exercises: [] })}>New routine</button>
+    </section>
+  );
+}

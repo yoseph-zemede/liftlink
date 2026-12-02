@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { api, tg } from './api';
 import { Workout } from './Workout';
-import { WorkoutList } from './History';
+import { Plan } from './Plan';
+import { Progress } from './Progress';
 import { Coach } from './Coach';
 
 interface Me { user: { first_name: string; unit: string }; clients: number; trainers: number; startParam: string | null }
-type Tab = 'train' | 'history' | 'coach';
+type Tab = 'train' | 'plan' | 'progress' | 'coach';
 
 function Diagnostics({ err }: { err: string }) {
   const [health, setHealth] = useState('checking…');
@@ -47,12 +48,13 @@ export function App() {
   if (err) return <Diagnostics err={err} />;
   if (!me) return <main><p className="muted">Loading…</p></main>;
 
-  const tabs: [Tab, string][] = [['train', 'Train'], ['history', 'History'], ['coach', 'Coach']];
+  const tabs: [Tab, string][] = [['train', 'Train'], ['plan', 'Plan'], ['progress', 'Progress'], ['coach', 'Coach']];
   return (
     <>
       <main>
         {tab === 'train' && <Workout unit={me.user.unit} />}
-        {tab === 'history' && <section><h2>History</h2><WorkoutList path="/workouts" empty="No workouts yet. Finish one and it shows up here." /></section>}
+        {tab === 'plan' && <Plan />}
+        {tab === 'progress' && <Progress unit={me.user.unit} />}
         {tab === 'coach' && <Coach startParam={startParam} />}
       </main>
       <nav>

@@ -107,3 +107,69 @@ test('database name parsing and mime types', () => {
   assert.equal(mimeFor('/x/app.JS'), 'text/javascript; charset=utf-8');
   assert.equal(mimeFor('/x/blob.bin'), 'application/octet-stream');
 });
+
+import { progressByWorkout } from './training.ts';
+import { draftFromRoutine, setsFromLast, summarize, toPayload, toggleWarmup, mmss, type Routine } from '../../web/src/draft.ts';
+
+test('progress points: one per workout, warm-ups ignored, empty workouts skipped', () => {
+  const row = (workout_id: string, day: string, weight: number, reps: number, extra: Partial<LoggedSet> = {}) =>
+    ({ workout_id, started_at: `${day}T10:00:00Z`, set_type: 'normal' as const, weight, reps, completed: true, ...extra });
+  const pts = progressByWorkout([
+    row('a', '2026-11-01', 100, 5), row('a', '2026-11-01', 60, 10, { set_type: 'warmup' }),
+    row('b', '2026-11-08', 105, 5),
+    row('c', '2026-11-15', 200, 5, { set_type: 'warmup' }), // only a warm-up: dropped
+  ]);
+  assert.deepEqual(pts.map((p) => p.workout_id), ['a', 'b']);
+  assert.equal(pts[0].e1rm, 116.67);
+  assert.equal(pts[0].top_weight, 100);
+  assert.equal(pts[0].volume, 500);
+  assert.equal(pts[1].date, '2026-11-08T10:00:00.000Z');
+});
+
+const routine: Routine = {
+  id: 'r1', name: 'Push A', weekday: 1, notes: null,
+  exercises: [
+    { exercise_id: 'bench', exercise_name: 'Bench', kind: 'weights', rest_seconds: 120, sets: [
+      { set_type: 'warmup', target_reps: 10, target_weight: 20 },
+      { set_type: 'normal', target_reps: 8, target_weight: 60 },
+      { set_type: 'normal', target_reps: 8, target_weight: 60 },
+    ] },
+    { exercise_id: 'dips', exercise_name: 'Dips', kind: 'bodyweight', rest_seconds: null, sets: [] },
+  ],
+};
+
+test('routine draft: prefill from last session by working-set position, warm-ups never shift it', () => {
+  const d = draftFromRoutine(routine, { bench: [{ weight: 62.5, reps: 8 }, { weight: 62.5, reps: 7 }] });
+  const sets = d.exercises[0].sets;
+  assert.equal(d.routine_id, 'r1');
+  assert.deepEqual(sets.map((s) => [s.set_type, s.weight, s.reps]), [['warmup', '20', '10'], ['normal', '62.5', '8'], ['normal', '62.5', '7']]);
+  assert.equal(sets[0].prev, undefined); // warm-up has no "previous"
+  assert.equal(sets[1].prev, '62.5 × 8');
+  assert.equal(d.exercises[0].rest_seconds, 120);
+});
+
+test('routine draft: falls back to targets, and to 3 blank sets when nothing is planned', () => {
+  const d = draftFromRoutine(routine, {});
+  assert.deepEqual(d.exercises[0].sets.map((s) => s.weight), ['20', '60', '60']);
+  assert.equal(d.exercises[1].sets.length, 3);
+  assert.equal(d.exercises[1].sets[0].weight, '');
+  assert.equal(setsFromLast(undefined).length, 1);
+  assert.equal(setsFromLast([{ weight: 50, reps: 5 }, { weight: 50, reps: 5 }]).length, 2);
+});
+
+test('payload and summary count only completed sets; warm-ups excluded from volume', () => {
+  const d = draftFromRoutine(routine, {});
+  d.exercises[0].sets[0].done = true; // warm-up
+  d.exercises[0].sets[1].done = true; // 60 x 8
+  const sum = summarize(d);
+  assert.deepEqual(sum, { sets: 2, volume: 480 });
+  const p = toPayload(d, new Date('2026-12-02T10:00:00Z'));
+  assert.equal(p.exercises.length, 1); // dips had nothing completed
+  assert.equal(p.exercises[0].sets.length, 2);
+  assert.equal(p.exercises[0].sets[0].set_type, 'warmup');
+  assert.equal(p.ended_at, '2026-12-02T10:00:00.000Z');
+  assert.equal(toggleWarmup('normal'), 'warmup');
+  assert.equal(toggleWarmup('warmup'), 'normal');
+  assert.equal(mmss(75), '1:15');
+  assert.equal(mmss(-3), '0:00');
+});

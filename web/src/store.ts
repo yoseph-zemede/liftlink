@@ -1,8 +1,7 @@
 import { api, ApiError } from './api';
+import { type Draft, toPayload } from './draft';
 
-export interface DraftSet { weight: string; reps: string; done: boolean }
-export interface DraftExercise { exercise_id: string; name: string; kind: string; sets: DraftSet[] }
-export interface Draft { client_id: string; name: string; started_at: string; exercises: DraftExercise[] }
+export type Payload = ReturnType<typeof toPayload>;
 
 export interface Pr { exercise_id: string; kind: string; value: number }
 
@@ -14,42 +13,30 @@ const read = <T,>(key: string, fallback: T): T => {
 };
 const write = (key: string, v: unknown) => { try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* storage full or blocked */ } };
 
-export const loadDraft = () => read<Draft | null>(DRAFT, null);
+/** Drafts saved by an older version lack some fields; fill them in rather than crash. */
+export function loadDraft(): Draft | null {
+  const d = read<Draft | null>(DRAFT, null);
+  if (!d || !Array.isArray(d.exercises)) return null;
+  return {
+    ...d,
+    routine_id: d.routine_id ?? null,
+    exercises: d.exercises.map((e) => ({
+      ...e,
+      rest_seconds: e.rest_seconds ?? null,
+      sets: e.sets.map((s) => ({ ...s, set_type: s.set_type ?? 'normal' })),
+    })),
+  };
+}
 export const saveDraft = (d: Draft | null) => (d ? write(DRAFT, d) : localStorage.removeItem(DRAFT));
 
-export const newDraft = (): Draft => ({
-  client_id: crypto.randomUUID(),
-  name: 'Workout',
-  started_at: new Date().toISOString(),
-  exercises: [],
-});
-
-/** Turns a draft into the API payload: only sets with reps count, empty exercises are dropped. */
-export function toPayload(d: Draft) {
-  const exercises = d.exercises
-    .map((e) => ({
-      exercise_id: e.exercise_id,
-      sets: e.sets
-        .filter((s) => s.done)
-        .map((s) => ({
-          set_type: 'normal' as const,
-          weight: s.weight === '' ? null : Number(s.weight),
-          reps: s.reps === '' ? null : Number(s.reps),
-          completed: true,
-        })),
-    }))
-    .filter((e) => e.sets.length > 0);
-  return { client_id: d.client_id, name: d.name, started_at: d.started_at, ended_at: new Date().toISOString(), exercises };
-}
-
 /** Queue first, then send: a workout is never lost to a dropped connection. */
-export const queueWorkout = (payload: ReturnType<typeof toPayload>) =>
+export const queueWorkout = (payload: Payload) =>
   write(PENDING, [...read<unknown[]>(PENDING, []), payload]);
 
 export const pendingCount = () => read<unknown[]>(PENDING, []).length;
 
 export async function flushPending(): Promise<{ prs: Pr[]; sent: number }> {
-  const queue = read<ReturnType<typeof toPayload>[]>(PENDING, []);
+  const queue = read<Payload[]>(PENDING, []);
   const prs: Pr[] = [];
   let sent = 0;
   const remaining: typeof queue = [];

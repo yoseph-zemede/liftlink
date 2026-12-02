@@ -17,6 +17,31 @@ function ago(iso: string | null) {
   return days === 0 ? 'trained today' : days === 1 ? 'trained yesterday' : `trained ${days} days ago`;
 }
 
+function Assign({ client, onDone }: { client: Client; onDone: (m: string) => void }) {
+  const [routines, setRoutines] = useState<{ id: string; name: string }[] | null>(null);
+  const [pick, setPick] = useState('');
+  useEffect(() => { api<{ id: string; name: string }[]>('/routines').then((r) => { setRoutines(r); setPick(r[0]?.id ?? ''); }).catch(() => setRoutines([])); }, []);
+  if (!routines) return null;
+  if (routines.length === 0) return <p className="muted">Build a routine in the Plan tab, then assign it to {client.first_name} here.</p>;
+  async function assign() {
+    try {
+      await api(`/coach/clients/${client.user_id}/assign`, { body: { routine_id: pick } });
+      onDone(`Assigned. ${client.first_name} now has it in their Plan tab and gets a message.`);
+    } catch (e) { onDone((e as Error).message); }
+  }
+  return (
+    <div className="card">
+      <h3>Assign a routine</h3>
+      <div className="row">
+        <select value={pick} onChange={(e) => setPick(e.target.value)} aria-label="Routine to assign">
+          {routines.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+        </select>
+        <button className="secondary fit" onClick={assign}>Assign</button>
+      </div>
+    </div>
+  );
+}
+
 export function Coach({ startParam }: { startParam: string | null }) {
   const [clients, setClients] = useState<Client[]>([]);
   const [trainers, setTrainers] = useState<Trainer[]>([]);
@@ -51,8 +76,11 @@ export function Coach({ startParam }: { startParam: string | null }) {
   if (selected) {
     return (
       <section>
-        <button className="ghost" onClick={() => setSelected(null)}>Back to clients</button>
+        <button className="ghost" onClick={() => { setSelected(null); setMsg(''); }}>Back to clients</button>
         <h2>{selected.first_name}</h2>
+        {msg && <p className="notice">{msg}</p>}
+        <Assign client={selected} onDone={setMsg} />
+        <h3>Workouts</h3>
         <WorkoutList path={`/coach/clients/${selected.user_id}/workouts`} empty="This client has no workouts to show yet." />
       </section>
     );

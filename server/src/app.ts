@@ -8,7 +8,7 @@ import { pool, tx, type Db } from './db.ts';
 import { notify } from './bot.ts';
 import { validateInitData } from './telegram-auth.ts';
 import { mimeFor, safeJoin } from './static.ts';
-import { bestOf, detectPrs, workoutVolume, type ExerciseKind, type LoggedSet } from './training.ts';
+import { bestOf, detectPrs, progressByWorkout, workoutVolume, type ExerciseKind, type LoggedSet } from './training.ts';
 
 interface User {
   id: string;
@@ -118,19 +118,8 @@ async function assertCanView(db: Db, viewerId: string, ownerId: string, scope: S
 
 // ---------- routines ----------
 
-async function insertRoutine(
-  db: Db,
-  ownerId: string,
-  body: RoutineBody,
-  origin: { assignedBy?: string; sourceRoutineId?: string } = {},
-): Promise<string> {
-  const { rows } = await db.query(
-    `INSERT INTO routines (owner_id, name, weekday, notes, assigned_by, source_routine_id)
-     VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-    [ownerId, body.name, body.weekday ?? null, body.notes ?? null, origin.assignedBy ?? null, origin.sourceRoutineId ?? null],
-  );
-  const routineId: string = rows[0].id;
-  for (const [i, ex] of body.exercises.entries()) {
+async function insertRoutineExercises(db: Db, routineId: string, exercises: RoutineBody['exercises']): Promise<void> {
+  for (const [i, ex] of exercises.entries()) {
     const re = await db.query(
       `INSERT INTO routine_exercises (routine_id, exercise_id, position, superset_group, rest_seconds, backup_exercise_id, progression)
        VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
@@ -144,11 +133,27 @@ async function insertRoutine(
       );
     }
   }
+}
+
+async function insertRoutine(
+  db: Db,
+  ownerId: string,
+  body: RoutineBody,
+  origin: { assignedBy?: string; sourceRoutineId?: string } = {},
+): Promise<string> {
+  const { rows } = await db.query(
+    `INSERT INTO routines (owner_id, name, weekday, notes, assigned_by, source_routine_id)
+     VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+    [ownerId, body.name, body.weekday ?? null, body.notes ?? null, origin.assignedBy ?? null, origin.sourceRoutineId ?? null],
+  );
+  const routineId: string = rows[0].id;
+  await insertRoutineExercises(db, routineId, body.exercises);
   return routineId;
 }
 
 const ROUTINES_SQL = `
   SELECT r.id, r.name, r.weekday, r.notes, r.assigned_by, r.source_routine_id,
+    (SELECT u.first_name FROM users u WHERE u.id = r.assigned_by) AS assigned_by_name,
     COALESCE((
       SELECT json_agg(x ORDER BY x.position) FROM (
         SELECT re.id, re.exercise_id, e.name AS exercise_name, e.kind, re.position, re.superset_group,
@@ -283,6 +288,22 @@ export function buildApp(): FastifyInstance {
     const body = routineBody.parse(req.body);
     const routineId = await tx((c) => insertRoutine(c, req.user.id, body));
     return reply.code(201).send({ id: routineId });
+  });
+
+  // Replaces a routine's contents in place, so its id (and workout history links) stay the same.
+  app.put('/api/routines/:id', async (req) => {
+    const { id: rid } = z.object({ id }).parse(req.params);
+    const body = routineBody.parse(req.body);
+    await tx(async (c) => {
+      const r = await c.query(
+        `UPDATE routines SET name = $3, weekday = $4, notes = $5 WHERE id = $1 AND owner_id = $2`,
+        [rid, req.user.id, body.name, body.weekday ?? null, body.notes ?? null],
+      );
+      if (!r.rowCount) throw new HttpError(404, 'Routine not found');
+      await c.query(`DELETE FROM routine_exercises WHERE routine_id = $1`, [rid]);
+      await insertRoutineExercises(c, rid, body.exercises);
+    });
+    return { id: rid };
   });
 
   app.delete('/api/routines/:id', async (req, reply) => {
@@ -428,6 +449,26 @@ export function buildApp(): FastifyInstance {
     return reply.code(201).send(rows[0]);
   });
 
+  // ----- previous performance -----
+
+  // Working sets (no warm-ups) from the most recent session of each exercise, used to prefill a new workout.
+  app.get('/api/last', async (req) => {
+    const q = z.object({ ids: z.string().max(2000) }).parse(req.query);
+    const list = z.array(id).max(40).parse(q.ids.split(',').filter(Boolean));
+    if (list.length === 0) return {};
+    const { rows } = await pool.query(
+      `SELECT DISTINCT ON (we.exercise_id) we.exercise_id,
+              (SELECT json_agg(json_build_object('weight', s.weight, 'reps', s.reps) ORDER BY s.set_number)
+               FROM sets s WHERE s.workout_exercise_id = we.id AND s.completed AND s.set_type <> 'warmup') AS sets
+       FROM workout_exercises we JOIN workouts w ON w.id = we.workout_id
+       WHERE w.user_id = $1 AND we.exercise_id = ANY($2::uuid[])
+         AND EXISTS (SELECT 1 FROM sets s2 WHERE s2.workout_exercise_id = we.id AND s2.completed AND s2.set_type <> 'warmup')
+       ORDER BY we.exercise_id, w.started_at DESC`,
+      [req.user.id, list],
+    );
+    return Object.fromEntries(rows.map((r) => [r.exercise_id, r.sets]));
+  });
+
   // ----- progress -----
 
   app.get('/api/records', async (req) => {
@@ -438,6 +479,50 @@ export function buildApp(): FastifyInstance {
       [req.user.id],
     );
     return rows;
+  });
+
+  // Exercises with history, most recently trained first, for the strength charts.
+  app.get('/api/progress', async (req) => {
+    const { rows } = await pool.query(
+      `SELECT e.id, e.name, e.kind, count(DISTINCT w.id)::int AS sessions, max(w.started_at) AS last_at
+       FROM workout_exercises we JOIN workouts w ON w.id = we.workout_id JOIN exercises e ON e.id = we.exercise_id
+       WHERE w.user_id = $1 AND e.kind IN ('weights', 'bodyweight')
+       GROUP BY e.id, e.name, e.kind ORDER BY max(w.started_at) DESC LIMIT 50`,
+      [req.user.id],
+    );
+    return rows;
+  });
+
+  app.get('/api/progress/:exerciseId', async (req) => {
+    const { exerciseId } = z.object({ exerciseId: id }).parse(req.params);
+    const { rows } = await pool.query(
+      `SELECT w.id AS workout_id, w.started_at, s.set_type, s.weight, s.reps, s.seconds, s.completed
+       FROM sets s JOIN workout_exercises we ON we.id = s.workout_exercise_id JOIN workouts w ON w.id = we.workout_id
+       WHERE w.user_id = $1 AND we.exercise_id = $2 ORDER BY w.started_at, s.set_number`,
+      [req.user.id, exerciseId],
+    );
+    return progressByWorkout(rows);
+  });
+
+  // Last 8 calendar weeks of activity (zeros included) plus headline numbers.
+  app.get('/api/stats', async (req) => {
+    const weeks = await pool.query(
+      `SELECT g::date AS week, COALESCE(c.n, 0)::int AS workouts
+       FROM generate_series(date_trunc('week', now()) - interval '7 weeks', date_trunc('week', now()), interval '1 week') g
+       LEFT JOIN (SELECT date_trunc('week', started_at) AS w, count(*) AS n FROM workouts WHERE user_id = $1 GROUP BY 1) c ON c.w = g
+       ORDER BY g`,
+      [req.user.id],
+    );
+    const totals = await pool.query(
+      `SELECT (SELECT count(*) FROM workouts WHERE user_id = $1)::int AS total_workouts,
+              (SELECT count(*) FROM workouts WHERE user_id = $1 AND started_at > now() - interval '30 days')::int AS workouts_30d,
+              COALESCE((SELECT sum(s.weight * s.reps) FROM sets s
+                        JOIN workout_exercises we ON we.id = s.workout_exercise_id JOIN workouts w ON w.id = we.workout_id
+                        WHERE w.user_id = $1 AND w.started_at > now() - interval '30 days' AND s.completed AND s.set_type <> 'warmup'), 0) AS volume_30d,
+              (SELECT count(*) FROM personal_records WHERE user_id = $1)::int AS pr_count`,
+      [req.user.id],
+    );
+    return { weeks: weeks.rows, ...totals.rows[0] };
   });
 
   app.put('/api/body', async (req) => {

@@ -1,0 +1,152 @@
+import { useEffect, useState } from 'react';
+import { api } from './api';
+import { BarChart, LineChart, type Point } from './Charts';
+import { WorkoutList } from './History';
+
+type Panel = 'overview' | 'lifts' | 'history' | 'body';
+const PANELS: [Panel, string][] = [['overview', 'Overview'], ['lifts', 'Lifts'], ['history', 'History'], ['body', 'Body']];
+
+const shortDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+const KIND_LABEL: Record<string, string> = { e1rm: 'est. 1RM', weight: 'heaviest', reps: 'most reps' };
+
+function Overview({ unit }: { unit: string }) {
+  interface Stats { weeks: { week: string; workouts: number }[]; total_workouts: number; workouts_30d: number; volume_30d: number; pr_count: number }
+  interface Rec { exercise_id: string; name: string; kind: string; value: number; achieved_at: string }
+  const [stats, setStats] = useState<Stats | null>(null);
+  const [records, setRecords] = useState<Rec[]>([]);
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    api<Stats>('/stats').then(setStats).catch((e: Error) => setErr(e.message));
+    api<Rec[]>('/records').then(setRecords).catch(() => undefined);
+  }, []);
+  if (err) return <p className="notice">{err}</p>;
+  if (!stats) return <p className="muted">Loading…</p>;
+  if (stats.total_workouts === 0) return <p className="muted pad">Finish your first workout and your stats appear here.</p>;
+
+  const weeks: Point[] = stats.weeks.map((w) => {
+    const d = new Date(`${w.week}T00:00:00`);
+    return { label: `${d.getDate()}/${d.getMonth() + 1}`, value: w.workouts };
+  });
+  const recent = [...records].sort((a, b) => b.achieved_at.localeCompare(a.achieved_at)).slice(0, 8);
+  return (
+    <>
+      <div className="tiles">
+        <div className="tile"><strong>{stats.workouts_30d}</strong><span>workouts, 30 days</span></div>
+        <div className="tile"><strong>{Math.round(stats.volume_30d).toLocaleString()}</strong><span>{unit} lifted, 30 days</span></div>
+        <div className="tile"><strong>{stats.total_workouts}</strong><span>workouts in total</span></div>
+        <div className="tile"><strong>{stats.pr_count}</strong><span>records set</span></div>
+      </div>
+      <h3>Workouts per week</h3>
+      <BarChart items={weeks} label="Workouts per week, last 8 weeks" />
+      {recent.length > 0 && (
+        <>
+          <h3>Personal records</h3>
+          <ul className="list">
+            {recent.map((r, i) => (
+              <li className="rec" key={i}><strong>{r.name}</strong><span className="muted">{KIND_LABEL[r.kind] ?? r.kind}</span><span>{r.value}{r.kind === 'reps' ? '' : ` ${unit}`}</span></li>
+            ))}
+          </ul>
+        </>
+      )}
+    </>
+  );
+}
+
+function Lifts({ unit }: { unit: string }) {
+  interface Lift { id: string; name: string; kind: string; sessions: number }
+  interface Pt { date: string; e1rm: number; top_weight: number; top_reps: number; volume: number }
+  const [lifts, setLifts] = useState<Lift[] | null>(null);
+  const [open, setOpen] = useState<Lift | null>(null);
+  const [pts, setPts] = useState<Pt[] | null>(null);
+  useEffect(() => { api<Lift[]>('/progress').then(setLifts).catch(() => setLifts([])); }, []);
+  useEffect(() => { if (open) { setPts(null); api<Pt[]>(`/progress/${open.id}`).then(setPts).catch(() => setPts([])); } }, [open]);
+
+  if (open) {
+    const reps = open.kind === 'bodyweight';
+    const points: Point[] = (pts ?? []).map((p) => ({ label: shortDate(p.date), value: reps ? p.top_reps : p.e1rm }));
+    const best = points.length ? Math.max(...points.map((p) => p.value)) : 0;
+    const last = points.at(-1)?.value ?? 0;
+    return (
+      <>
+        <button className="ghost" onClick={() => setOpen(null)}>Back to lifts</button>
+        <h2>{open.name}</h2>
+        <p className="muted">{reps ? 'Most reps in a session' : `Estimated one-rep max (${unit})`}</p>
+        {pts === null ? <p className="muted">Loading…</p> : <LineChart points={points} unit={reps ? '' : unit} label={open.name} />}
+        {pts && pts.length > 0 && (
+          <div className="tiles">
+            <div className="tile"><strong>{best}</strong><span>best</span></div>
+            <div className="tile"><strong>{last}</strong><span>latest</span></div>
+            <div className="tile"><strong>{pts.length}</strong><span>sessions</span></div>
+            <div className="tile"><strong>{Math.round(pts.at(-1)!.volume)}</strong><span>latest volume</span></div>
+          </div>
+        )}
+      </>
+    );
+  }
+  if (!lifts) return <p className="muted">Loading…</p>;
+  if (lifts.length === 0) return <p className="muted pad">Log a workout with weights and your lifts show up here.</p>;
+  return (
+    <ul className="list">
+      {lifts.map((l) => (
+        <li key={l.id}><button className="item" onClick={() => setOpen(l)}><strong>{l.name}</strong><span className="muted">{l.sessions} session{l.sessions > 1 ? 's' : ''}</span></button></li>
+      ))}
+    </ul>
+  );
+}
+
+function Body() {
+  interface Entry { day: string; weight_kg: number }
+  const [entries, setEntries] = useState<Entry[] | null>(null);
+  const [value, setValue] = useState('');
+  const [err, setErr] = useState('');
+  const load = () => api<Entry[]>('/body').then((e) => setEntries([...e].reverse())).catch((e: Error) => setErr(e.message));
+  useEffect(() => { void load(); }, []);
+
+  async function save() {
+    const kg = Number(value.replace(',', '.'));
+    if (!Number.isFinite(kg) || kg < 20 || kg > 500) { setErr('Enter a weight between 20 and 500 kg.'); return; }
+    setErr('');
+    try {
+      await api('/body', { method: 'PUT', body: { day: new Date().toLocaleDateString('sv-SE'), weight_kg: kg } });
+      setValue(''); await load();
+    } catch (e) { setErr((e as Error).message); }
+  }
+
+  const points: Point[] = (entries ?? []).map((e) => ({ label: shortDate(`${e.day}T00:00:00`), value: e.weight_kg }));
+  const latest = entries?.at(-1);
+  const first = entries?.[0];
+  return (
+    <>
+      <div className="row">
+        <input inputMode="decimal" placeholder="Today's weight (kg)" value={value} onChange={(e) => setValue(e.target.value)} aria-label="Body weight in kilograms" />
+        <button className="secondary fit" onClick={save}>Save</button>
+      </div>
+      {err && <p className="notice">{err}</p>}
+      {entries && entries.length > 0 && latest && first && (
+        <>
+          <p className="muted">Latest: <strong>{latest.weight_kg} kg</strong>
+            {entries.length > 1 && ` (${latest.weight_kg - first.weight_kg > 0 ? '+' : ''}${(latest.weight_kg - first.weight_kg).toFixed(1)} kg since ${shortDate(`${first.day}T00:00:00`)})`}</p>
+          <LineChart points={points} unit=" kg" label="Body weight" />
+        </>
+      )}
+      {entries && entries.length === 0 && <p className="muted pad">Log your weight to see the trend. Trainers only see this if you allow it in the Coach tab.</p>}
+    </>
+  );
+}
+
+export function Progress({ unit }: { unit: string }) {
+  const [panel, setPanel] = useState<Panel>('overview');
+  return (
+    <section>
+      <div className="segmented" role="tablist" aria-label="Progress sections">
+        {PANELS.map(([key, label]) => (
+          <button key={key} role="tab" aria-selected={panel === key} onClick={() => setPanel(key)}>{label}</button>
+        ))}
+      </div>
+      {panel === 'overview' && <Overview unit={unit} />}
+      {panel === 'lifts' && <Lifts unit={unit} />}
+      {panel === 'history' && <WorkoutList path="/workouts" empty="No workouts yet. Finish one and it shows up here." />}
+      {panel === 'body' && <Body />}
+    </section>
+  );
+}

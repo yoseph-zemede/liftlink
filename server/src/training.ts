@@ -71,3 +71,40 @@ export function workoutVolume(sets: LoggedSet[]): number {
     sets.filter(countable).reduce((sum, s) => sum + (s.weight ?? 0) * (s.reps ?? 0), 0),
   );
 }
+
+export interface ProgressRow extends LoggedSet {
+  workout_id: string;
+  started_at: Date | string;
+}
+export interface ProgressPoint {
+  workout_id: string;
+  date: string;
+  e1rm: number;
+  top_weight: number;
+  top_reps: number;
+  volume: number;
+}
+
+/** Collapses set rows (ordered by workout date) into one point per workout for charting. */
+export function progressByWorkout(rows: ProgressRow[]): ProgressPoint[] {
+  const groups = new Map<string, { date: Date | string; sets: LoggedSet[] }>();
+  for (const r of rows) {
+    const g = groups.get(r.workout_id) ?? { date: r.started_at, sets: [] };
+    g.sets.push(r);
+    groups.set(r.workout_id, g);
+  }
+  const points: ProgressPoint[] = [];
+  for (const [workout_id, g] of groups) {
+    const b = bestOf(g.sets);
+    if (b.e1rm === 0 && b.weight === 0 && b.reps === 0) continue; // only warm-ups or nothing completed
+    points.push({
+      workout_id,
+      date: new Date(g.date).toISOString(),
+      e1rm: b.e1rm,
+      top_weight: b.weight,
+      top_reps: b.reps,
+      volume: workoutVolume(g.sets),
+    });
+  }
+  return points;
+}

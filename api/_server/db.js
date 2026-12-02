@@ -6,6 +6,7 @@ import { dbNameFromUrl } from "./static.js";
 // numeric -> number, bigint -> number (Telegram ids are well below 2^53)
 pg.types.setTypeParser(1700, (v) => parseFloat(v));
 pg.types.setTypeParser(20, (v) => Number(v));
+pg.types.setTypeParser(1082, (v) => v); // date -> 'YYYY-MM-DD', no timezone shifting
 export const pool = new pg.Pool({
     connectionString: config.databaseUrl,
     // Serverless instances are short-lived; keep the pool small so many instances don't exhaust the database.
