@@ -7,6 +7,35 @@ import { Coach } from './Coach';
 interface Me { user: { first_name: string; unit: string }; clients: number; trainers: number; startParam: string | null }
 type Tab = 'train' | 'history' | 'coach';
 
+function Diagnostics({ err }: { err: string }) {
+  const [health, setHealth] = useState('checking…');
+  useEffect(() => {
+    fetch('/api/health')
+      .then(async (r) => setHealth(`${r.status} ${(await r.text()).slice(0, 120)}`))
+      .catch((e: Error) => setHealth(`could not reach the server (${e.message})`));
+  }, []);
+  const inTelegram = Boolean(tg?.initData);
+  return (
+    <main>
+      <h2>Could not sign in</h2>
+      <p className="notice">{err}</p>
+      {!inTelegram ? (
+        <p>
+          This page was not opened as a Telegram Mini App, so there is no sign-in data. Open it from Telegram using your
+          bot's Mini App link (t.me/your_bot/short_name) instead of the website address.
+        </p>
+      ) : (
+        <p>Telegram sign-in data was sent, but the server did not accept it. See the details below.</p>
+      )}
+      <p className="muted">
+        Opened inside Telegram: {inTelegram ? 'yes' : 'no'}
+        <br />
+        Server health check: {health}
+      </p>
+    </main>
+  );
+}
+
 export function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [err, setErr] = useState('');
@@ -15,7 +44,7 @@ export function App() {
 
   useEffect(() => { api<Me>('/me').then(setMe).catch((e: Error) => setErr(e.message)); }, []);
 
-  if (err) return <main><p className="notice">{err}</p><p className="muted">Open this app from Telegram, or set VITE_DEV_USER for local testing.</p></main>;
+  if (err) return <Diagnostics err={err} />;
   if (!me) return <main><p className="muted">Loading…</p></main>;
 
   const tabs: [Tab, string][] = [['train', 'Train'], ['history', 'History'], ['coach', 'Coach']];
