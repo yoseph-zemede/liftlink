@@ -11,7 +11,7 @@ function Diagnostics({ err }: { err: string }) {
   const [health, setHealth] = useState('checking…');
   useEffect(() => {
     fetch('/api/health')
-      .then(async (r) => setHealth(`${r.status} ${(await r.text()).slice(0, 120)}`))
+      .then(async (r) => setHealth(`${r.status} ${(await r.text()).slice(0, 400)}`))
       .catch((e: Error) => setHealth(`could not reach the server (${e.message})`));
   }, []);
   const inTelegram = Boolean(tg?.initData);
