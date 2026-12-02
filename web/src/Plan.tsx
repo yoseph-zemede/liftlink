@@ -7,7 +7,7 @@ const DAYS: [number, string][] = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu']
 const dayName = (d: number | null) => DAYS.find(([v]) => v === d)?.[1];
 
 interface EdSet { set_type: SetType; reps: string; weight: string }
-interface EdExercise { exercise_id: string; name: string; kind: string; rest: string; sets: EdSet[] }
+interface EdExercise { exercise_id: string; name: string; kind: string; rest: string; progress: boolean; step: string; sets: EdSet[] }
 interface Editing { id: string | null; name: string; weekday: number | null; exercises: EdExercise[] }
 
 const num = (v: string) => (v.trim() === '' || Number.isNaN(Number(v)) ? null : Number(v));
@@ -17,12 +17,13 @@ function fromRoutine(r: Routine): Editing {
     id: r.id, name: r.name, weekday: r.weekday,
     exercises: r.exercises.map((e) => ({
       exercise_id: e.exercise_id, name: e.exercise_name, kind: e.kind, rest: e.rest_seconds == null ? '' : String(e.rest_seconds),
+      progress: e.progression === 'linear', step: e.progression_step == null ? '2.5' : String(e.progression_step),
       sets: e.sets.map((s) => ({ set_type: s.set_type, reps: s.target_reps == null ? '' : String(s.target_reps), weight: s.target_weight == null ? '' : String(s.target_weight) })),
     })),
   };
 }
 
-function Editor({ initial, onClose }: { initial: Editing; onClose: (saved: boolean) => void }) {
+export function Editor({ initial, onClose }: { initial: Editing; onClose: (saved: boolean) => void }) {
   const [ed, setEd] = useState<Editing>(initial);
   const [picking, setPicking] = useState(false);
   const [err, setErr] = useState('');
@@ -38,6 +39,8 @@ function Editor({ initial, onClose }: { initial: Editing; onClose: (saved: boole
       exercises: ed.exercises.map((e) => ({
         exercise_id: e.exercise_id,
         rest_seconds: num(e.rest),
+        progression: e.progress ? ('linear' as const) : null,
+        progression_step: e.progress ? num(e.step) ?? 2.5 : null,
         sets: e.sets.map((s) => ({ set_type: s.set_type, target_reps: num(s.reps), target_weight: num(s.weight) })),
       })),
     };
@@ -51,7 +54,7 @@ function Editor({ initial, onClose }: { initial: Editing; onClose: (saved: boole
 
   const add = (e: Exercise) => {
     setPicking(false);
-    update((d) => { d.exercises.push({ exercise_id: e.id, name: e.name, kind: e.kind, rest: '', sets: [1, 2, 3].map(() => ({ set_type: 'normal' as const, reps: '', weight: '' })) }); });
+    update((d) => { d.exercises.push({ exercise_id: e.id, name: e.name, kind: e.kind, rest: '', progress: false, step: '2.5', sets: [1, 2, 3].map(() => ({ set_type: 'normal' as const, reps: '', weight: '' })) }); });
   };
   const move = (i: number, by: number) => update((d) => { const [x] = d.exercises.splice(i, 1); d.exercises.splice(i + by, 0, x); });
 
@@ -84,6 +87,17 @@ function Editor({ initial, onClose }: { initial: Editing; onClose: (saved: boole
             <button className="ghost" onClick={() => update((d) => { const l = d.exercises[i].sets.at(-1); d.exercises[i].sets.push({ set_type: 'normal', reps: l?.reps ?? '', weight: l?.weight ?? '' }); })}>Add set</button>
             <label className="inline">Rest <input inputMode="numeric" className="narrow" placeholder="90" value={ex.rest} aria-label="Rest seconds" onChange={(e) => update((d) => { d.exercises[i].rest = e.target.value; })} /> s</label>
           </div>
+          {ex.kind === 'weights' && (
+            <div className="row">
+              <label className="inline grow">
+                <input type="checkbox" className="check-box" checked={ex.progress} onChange={(e) => update((d) => { d.exercises[i].progress = e.target.checked; })} />
+                Add weight when all reps are hit
+              </label>
+              {ex.progress && (
+                <label className="inline">+<input inputMode="decimal" className="narrow" value={ex.step} aria-label="Weight to add" onChange={(e) => update((d) => { d.exercises[i].step = e.target.value; })} /></label>
+              )}
+            </div>
+          )}
           <div className="row">
             <button className="ghost" disabled={i === 0} onClick={() => move(i, -1)} aria-label="Move up">Up</button>
             <button className="ghost" disabled={i === ed.exercises.length - 1} onClick={() => move(i, 1)} aria-label="Move down">Down</button>

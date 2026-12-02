@@ -71,6 +71,9 @@ CREATE TABLE IF NOT EXISTS routine_exercises (
   UNIQUE (routine_id, position)
 );
 
+-- Added after launch: how much weight to add when a progression rule fires.
+ALTER TABLE routine_exercises ADD COLUMN IF NOT EXISTS progression_step numeric(6,2);
+
 CREATE TABLE IF NOT EXISTS planned_sets (
   id                   uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   routine_exercise_id  uuid NOT NULL REFERENCES routine_exercises(id) ON DELETE CASCADE,

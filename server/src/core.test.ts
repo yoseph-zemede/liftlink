@@ -205,3 +205,45 @@ test('access: strangers and reversed roles are refused', async () => {
   await denied('A', 'T1', 'workouts'); // a trainee cannot read their trainer's data
   await denied('T1', 'B', 'workouts'); // a trainer cannot read someone they are not linked to
 });
+
+import { earnedIncrease, type RoutineExercise } from '../../web/src/draft.ts';
+
+const prog = (over: Partial<RoutineExercise> = {}): RoutineExercise => ({
+  exercise_id: 'sq', exercise_name: 'Squat', kind: 'weights', rest_seconds: null, progression: 'linear', progression_step: 2.5,
+  sets: [
+    { set_type: 'warmup', target_reps: 10, target_weight: 40 },
+    { set_type: 'normal', target_reps: 5, target_weight: null },
+    { set_type: 'normal', target_reps: 5, target_weight: null },
+  ],
+  ...over,
+});
+
+test('progression: weight goes up only when every working set hit its target', () => {
+  assert.equal(earnedIncrease(prog(), [{ weight: 100, reps: 5 }, { weight: 100, reps: 5 }]), 2.5);
+  assert.equal(earnedIncrease(prog(), [{ weight: 100, reps: 6 }, { weight: 100, reps: 5 }]), 2.5); // beating the target counts
+  assert.equal(earnedIncrease(prog(), [{ weight: 100, reps: 5 }, { weight: 100, reps: 4 }]), 0); // one set missed
+  assert.equal(earnedIncrease(prog(), [{ weight: 100, reps: 5 }]), 0); // fewer sets than planned
+});
+
+test('progression: does not apply without the rule, a step, targets or a real weight', () => {
+  const hit = [{ weight: 100, reps: 5 }, { weight: 100, reps: 5 }];
+  assert.equal(earnedIncrease(prog({ progression: null }), hit), 0);
+  assert.equal(earnedIncrease(prog({ progression_step: 0 }), hit), 0);
+  assert.equal(earnedIncrease(prog({ progression_step: null }), hit), 0);
+  assert.equal(earnedIncrease(prog(), []), 0); // first time ever
+  assert.equal(earnedIncrease(prog({ sets: [{ set_type: 'normal', target_reps: null, target_weight: null }] }), [{ weight: 100, reps: 5 }]), 0);
+  assert.equal(earnedIncrease(prog(), [{ weight: 0, reps: 5 }, { weight: 0, reps: 5 }]), 0); // bodyweight
+});
+
+test('progression: applied to the next workout, with a note, warm-ups untouched', () => {
+  const r: Routine = { id: 'r', name: 'Legs', weekday: null, notes: null, exercises: [prog()] };
+  const d = draftFromRoutine(r, { sq: [{ weight: 100, reps: 5 }, { weight: 100, reps: 5 }] });
+  assert.deepEqual(d.exercises[0].sets.map((s) => s.weight), ['40', '102.5', '102.5']);
+  assert.equal(d.exercises[0].sets[1].prev, '100 × 5'); // "last" still shows what you actually did
+  assert.match(d.exercises[0].note ?? '', /up 2\.5/);
+  const missed = draftFromRoutine(r, { sq: [{ weight: 100, reps: 5 }, { weight: 100, reps: 3 }] });
+  assert.deepEqual(missed.exercises[0].sets.map((s) => s.weight), ['40', '100', '100']); // repeat the weight
+  assert.equal(missed.exercises[0].note, undefined);
+  const decimal = draftFromRoutine(r, { sq: [{ weight: 62.6, reps: 5 }, { weight: 62.6, reps: 5 }] });
+  assert.equal(decimal.exercises[0].sets[1].weight, '65.1'); // no floating point noise
+});

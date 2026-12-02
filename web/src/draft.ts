@@ -3,7 +3,10 @@
 export type SetType = 'normal' | 'warmup' | 'drop' | 'rest_pause';
 
 export interface DraftSet { weight: string; reps: string; done: boolean; set_type: SetType; prev?: string }
-export interface DraftExercise { exercise_id: string; name: string; kind: string; rest_seconds: number | null; sets: DraftSet[] }
+export interface DraftExercise {
+  exercise_id: string; name: string; kind: string; rest_seconds: number | null; sets: DraftSet[];
+  note?: string; // e.g. "All reps hit last time: +2.5"
+}
 export interface Draft {
   client_id: string;
   name: string;
@@ -16,7 +19,11 @@ export interface LastSet { weight: number | null; reps: number | null }
 export type LastMap = Record<string, LastSet[]>;
 
 export interface PlannedSet { set_type: SetType; target_reps: number | null; target_weight: number | null }
-export interface RoutineExercise { exercise_id: string; exercise_name: string; kind: string; rest_seconds: number | null; sets: PlannedSet[] }
+export interface RoutineExercise {
+  exercise_id: string; exercise_name: string; kind: string; rest_seconds: number | null; sets: PlannedSet[];
+  progression?: string | null;
+  progression_step?: number | null;
+}
 export interface Routine {
   id: string; name: string; weekday: number | null; notes: string | null;
   assigned_by_name?: string | null;
@@ -42,6 +49,25 @@ export function setsFromLast(last: LastSet[] | undefined): DraftSet[] {
   return last.map((l) => newSet({ weight: text(l.weight), reps: text(l.reps), prev: fmtLast(l) }));
 }
 
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/**
+ * "Add weight when all reps are hit". Returns the amount to add, or 0 when the rule does not apply
+ * or was not earned: every planned working set needs a target rep count, last session needs at least
+ * as many working sets, and each one must have reached its target at a real (non-zero) weight.
+ */
+export function earnedIncrease(ex: RoutineExercise, lastSets: LastSet[]): number {
+  const step = ex.progression_step ?? 0;
+  if (ex.progression !== 'linear' || !(step > 0)) return 0;
+  const working = ex.sets.filter((s) => s.set_type !== 'warmup');
+  if (working.length === 0 || lastSets.length < working.length) return 0;
+  const earned = working.every((p, k) => {
+    const l = lastSets[k];
+    return p.target_reps != null && l.reps != null && l.reps >= p.target_reps && l.weight != null && l.weight > 0;
+  });
+  return earned ? step : 0;
+}
+
 /**
  * Builds a ready-to-log workout from a routine. Working sets are prefilled from the last session
  * (matched by working-set position, so warm-ups never shift the numbers), falling back to the routine's targets.
@@ -55,16 +81,19 @@ export function draftFromRoutine(routine: Routine, last: LastMap): Draft {
         ? ex.sets
         : Array.from({ length: Math.max(lastSets.length, 3) }, () => ({ set_type: 'normal' as const, target_reps: null, target_weight: null }));
     let working = 0;
+    const bump = earnedIncrease(ex, lastSets);
     draft.exercises.push({
       exercise_id: ex.exercise_id,
       name: ex.exercise_name,
       kind: ex.kind,
       rest_seconds: ex.rest_seconds,
+      note: bump > 0 ? `You hit every rep last time, so the weight is up ${bump}.` : undefined,
       sets: planned.map((p) => {
         const l = p.set_type === 'warmup' ? undefined : lastSets[working++];
+        const lastWeight = l?.weight != null && bump > 0 ? round2(l.weight + bump) : l?.weight;
         return newSet({
           set_type: p.set_type,
-          weight: text(l?.weight ?? p.target_weight),
+          weight: text(lastWeight ?? p.target_weight),
           reps: text(l?.reps ?? p.target_reps),
           prev: l ? fmtLast(l) : undefined,
         });

@@ -53,6 +53,7 @@ const routineBody = z.object({
         rest_seconds: z.number().int().min(0).max(900).nullish(),
         backup_exercise_id: id.nullish(),
         progression: z.enum(['linear', 'double', 'triple', 'time']).nullish(),
+        progression_step: z.number().min(0).max(100).nullish(),
         sets: z.array(plannedSet).max(30).default([]),
       }),
     )
@@ -94,9 +95,9 @@ const workoutBody = z.object({
 async function insertRoutineExercises(db: Db, routineId: string, exercises: RoutineBody['exercises']): Promise<void> {
   for (const [i, ex] of exercises.entries()) {
     const re = await db.query(
-      `INSERT INTO routine_exercises (routine_id, exercise_id, position, superset_group, rest_seconds, backup_exercise_id, progression)
-       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-      [routineId, ex.exercise_id, i + 1, ex.superset_group ?? null, ex.rest_seconds ?? null, ex.backup_exercise_id ?? null, ex.progression ?? null],
+      `INSERT INTO routine_exercises (routine_id, exercise_id, position, superset_group, rest_seconds, backup_exercise_id, progression, progression_step)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+      [routineId, ex.exercise_id, i + 1, ex.superset_group ?? null, ex.rest_seconds ?? null, ex.backup_exercise_id ?? null, ex.progression ?? null, ex.progression_step ?? null],
     );
     for (const [j, s] of ex.sets.entries()) {
       await db.query(
@@ -130,7 +131,7 @@ const ROUTINES_SQL = `
     COALESCE((
       SELECT json_agg(x ORDER BY x.position) FROM (
         SELECT re.id, re.exercise_id, e.name AS exercise_name, e.kind, re.position, re.superset_group,
-               re.rest_seconds, re.backup_exercise_id, re.progression,
+               re.rest_seconds, re.backup_exercise_id, re.progression, re.progression_step,
                COALESCE((SELECT json_agg(ps ORDER BY ps.set_number) FROM planned_sets ps WHERE ps.routine_exercise_id = re.id), '[]') AS sets
         FROM routine_exercises re JOIN exercises e ON e.id = re.exercise_id
         WHERE re.routine_id = r.id
@@ -652,6 +653,7 @@ export function buildApp(): FastifyInstance {
         rest_seconds: e.rest_seconds,
         backup_exercise_id: e.backup_exercise_id,
         progression: e.progression,
+        progression_step: e.progression_step,
         sets: e.sets,
       })),
     });

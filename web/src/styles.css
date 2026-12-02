@@ -115,3 +115,7 @@ select { flex: 1; min-height: 44px; padding: 8px 12px; border: 0; border-radius:
 .inline { display: flex; align-items: center; gap: 6px; margin-left: auto; color: var(--muted); }
 .narrow { width: 64px; text-align: center; }
 .item:disabled { opacity: .5; }
+
+.note { margin: 0 0 8px; padding: 8px 12px; border-radius: 10px; background: var(--bg); color: var(--pr); font-size: 14px; font-weight: 600; }
+.grow { flex: 1; margin-left: 0; color: var(--text); }
+.check-box { width: 22px; min-height: 22px; flex: none; }

@@ -31,6 +31,7 @@ const routineBody = z.object({
         rest_seconds: z.number().int().min(0).max(900).nullish(),
         backup_exercise_id: id.nullish(),
         progression: z.enum(['linear', 'double', 'triple', 'time']).nullish(),
+        progression_step: z.number().min(0).max(100).nullish(),
         sets: z.array(plannedSet).max(30).default([]),
     }))
         .max(40),
@@ -63,8 +64,8 @@ const workoutBody = z.object({
 // ---------- routines ----------
 async function insertRoutineExercises(db, routineId, exercises) {
     for (const [i, ex] of exercises.entries()) {
-        const re = await db.query(`INSERT INTO routine_exercises (routine_id, exercise_id, position, superset_group, rest_seconds, backup_exercise_id, progression)
-       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`, [routineId, ex.exercise_id, i + 1, ex.superset_group ?? null, ex.rest_seconds ?? null, ex.backup_exercise_id ?? null, ex.progression ?? null]);
+        const re = await db.query(`INSERT INTO routine_exercises (routine_id, exercise_id, position, superset_group, rest_seconds, backup_exercise_id, progression, progression_step)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`, [routineId, ex.exercise_id, i + 1, ex.superset_group ?? null, ex.rest_seconds ?? null, ex.backup_exercise_id ?? null, ex.progression ?? null, ex.progression_step ?? null]);
         for (const [j, s] of ex.sets.entries()) {
             await db.query(`INSERT INTO planned_sets (routine_exercise_id, set_number, set_type, target_reps, target_seconds, target_weight, target_rpe)
          VALUES ($1, $2, $3, $4, $5, $6, $7)`, [re.rows[0].id, j + 1, s.set_type, s.target_reps ?? null, s.target_seconds ?? null, s.target_weight ?? null, s.target_rpe ?? null]);
@@ -84,7 +85,7 @@ const ROUTINES_SQL = `
     COALESCE((
       SELECT json_agg(x ORDER BY x.position) FROM (
         SELECT re.id, re.exercise_id, e.name AS exercise_name, e.kind, re.position, re.superset_group,
-               re.rest_seconds, re.backup_exercise_id, re.progression,
+               re.rest_seconds, re.backup_exercise_id, re.progression, re.progression_step,
                COALESCE((SELECT json_agg(ps ORDER BY ps.set_number) FROM planned_sets ps WHERE ps.routine_exercise_id = re.id), '[]') AS sets
         FROM routine_exercises re JOIN exercises e ON e.id = re.exercise_id
         WHERE re.routine_id = r.id
@@ -481,6 +482,7 @@ export function buildApp() {
                 rest_seconds: e.rest_seconds,
                 backup_exercise_id: e.backup_exercise_id,
                 progression: e.progression,
+                progression_step: e.progression_step,
                 sets: e.sets,
             })),
         });

@@ -103,6 +103,8 @@ render.yaml, vercel.json  host settings
   never count toward records. A rest timer starts when you finish a working set. Finished workouts are saved on the
   device first, so a dropped connection never loses one, and a summary shows any new personal records.
 - Plan tab: build routines with sets, target reps/weight, rest time and a weekday; edit, reorder and delete them.
+  Tick "Add weight when all reps are hit" on an exercise (with a step such as 2.5) and the next session's weight is
+  prefilled one step higher once you reached every target rep on every working set. Miss one and you repeat the weight.
   Routines assigned by a trainer show up here too.
 - Progress tab: weekly activity, 30-day totals, personal records, a strength chart per lift (estimated 1RM, or reps for
   bodyweight moves), workout history, and a body-weight trend.
@@ -117,7 +119,7 @@ render.yaml, vercel.json  host settings
 ## Next up
 
 1. Progress photos
-2. Multi-week programs with progression rules (add weight when all reps are hit)
+2. Rep-range (double) progression, deload weeks and multi-week programs
 3. Plate math and gym equipment settings, kg/lb switch
 4. Imports from Strong/Hevy/FitNotes, CSV export
 5. Trainer notes per client, supersets, exercise media

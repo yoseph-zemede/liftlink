@@ -149,6 +149,7 @@ export function Workout({ unit }: { unit: string }) {
       {draft.exercises.map((ex, i) => (
         <div className="card" key={ex.exercise_id + i}>
           <h3>{ex.name}</h3>
+          {ex.note && <p className="note">{ex.note}</p>}
           <div className="set head-row" aria-hidden="true"><span>Set</span><span>Last</span><span>{unit}</span><span>Reps</span><span /></div>
           {ex.sets.map((s, j) => (
             <div className={`set ${s.done ? 'done' : ''}`} key={j}>
