@@ -9,7 +9,7 @@ try {
 } catch (e) {
   const err = e as { code?: string; message?: string };
   if (err.code === 'ECONNREFUSED') {
-    console.error('\nCould not reach PostgreSQL at DATABASE_URL. Start your local PostgreSQL service first (see README, step 2).\n');
+    console.error('\nCould not reach PostgreSQL at DATABASE_URL. Check the address in DATABASE_URL, and that the database is running.\n');
   } else if (err.code === '28P01' || err.code === '28000') {
     console.error('\nPostgreSQL rejected the username or password in DATABASE_URL.\n');
   } else {

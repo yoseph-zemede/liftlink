@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: liftlink
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm --prefix web install --include=dev && npm run build:web
+    startCommand: node api/_server/index.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: BOT_TOKEN
+        sync: false
+      - key: BOT_USERNAME
+        sync: false
+      - key: MINIAPP_SHORT_NAME
+        sync: false
