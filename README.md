@@ -109,13 +109,14 @@ render.yaml, vercel.json  host settings
 - Coach tab: choose exactly what each trainer can see (workouts, body weight, photos) and end the link at any time.
 
 **Trainer**
-- Invite clients with a link, see who trained this week, read their workouts and leave comments.
+- Invite clients with a link and see who trained this week. Opening a client shows the same Overview, Lifts, History and
+  Body screens the trainee sees (read-only), limited to what that client has chosen to share. You can comment on any workout.
 - Assign any of your routines to a client; it is copied to them, so later edits never rewrite their history.
 - The bot messages you when a client finishes a workout or sets a record.
 
 ## Next up
 
-1. Progress photos and trainer-side charts for a client's lifts and body weight
+1. Progress photos
 2. Multi-week programs with progression rules (add weight when all reps are hit)
 3. Plate math and gym equipment settings, kg/lb switch
 4. Imports from Strong/Hevy/FitNotes, CSV export

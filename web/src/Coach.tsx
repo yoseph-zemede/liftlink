@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { api, tg } from './api';
-import { WorkoutList } from './History';
+import { Progress } from './Progress';
 
-interface Client { link_id: string; user_id: string; first_name: string; last_workout: string | null; workouts_7d: number | null; can_view_workouts: boolean }
+interface Client { link_id: string; user_id: string; first_name: string; last_workout: string | null; workouts_7d: number | null; can_view_workouts: boolean; can_view_body: boolean }
 interface Trainer { link_id: string; first_name: string; can_view_workouts: boolean; can_view_body: boolean; can_view_photos: boolean }
 
 const perms = [
@@ -80,8 +80,7 @@ export function Coach({ startParam }: { startParam: string | null }) {
         <h2>{selected.first_name}</h2>
         {msg && <p className="notice">{msg}</p>}
         <Assign client={selected} onDone={setMsg} />
-        <h3>Workouts</h3>
-        <WorkoutList path={`/coach/clients/${selected.user_id}/workouts`} empty="This client has no workouts to show yet." />
+        <Progress unit="kg" base={`/coach/clients/${selected.user_id}`} who={selected.first_name} />
       </section>
     );
   }
@@ -94,10 +93,10 @@ export function Coach({ startParam }: { startParam: string | null }) {
       <ul className="list">
         {clients.map((c) => (
           <li key={c.link_id}>
-            <button className="item" onClick={() => setSelected(c)} disabled={!c.can_view_workouts}>
+            <button className="item" onClick={() => setSelected(c)} disabled={!c.can_view_workouts && !c.can_view_body}>
               <strong>{c.first_name}</strong>
               <span className="muted">
-                {c.can_view_workouts ? `${ago(c.last_workout)} · ${c.workouts_7d} this week` : 'Workouts are hidden by this client'}
+                {c.can_view_workouts ? `${ago(c.last_workout)} · ${c.workouts_7d} this week` : c.can_view_body ? 'Shares body weight only' : 'Nothing shared by this client'}
               </span>
             </button>
           </li>

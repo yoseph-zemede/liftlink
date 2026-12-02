@@ -7,21 +7,25 @@ type Panel = 'overview' | 'lifts' | 'history' | 'body';
 const PANELS: [Panel, string][] = [['overview', 'Overview'], ['lifts', 'Lifts'], ['history', 'History'], ['body', 'Body']];
 
 const shortDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+/** Where the data comes from: your own (base ''), or a client's (base '/coach/clients/<id>', read-only). */
+interface Scope { base: string; who?: string }
+const shown = (e: Error, who?: string) => (who && /not allowed/i.test(e.message) ? `${who} has not shared this with you.` : e.message);
+
 const KIND_LABEL: Record<string, string> = { e1rm: 'est. 1RM', weight: 'heaviest', reps: 'most reps' };
 
-function Overview({ unit }: { unit: string }) {
+function Overview({ unit, base, who }: { unit: string } & Scope) {
   interface Stats { weeks: { week: string; workouts: number }[]; total_workouts: number; workouts_30d: number; volume_30d: number; pr_count: number }
   interface Rec { exercise_id: string; name: string; kind: string; value: number; achieved_at: string }
   const [stats, setStats] = useState<Stats | null>(null);
   const [records, setRecords] = useState<Rec[]>([]);
   const [err, setErr] = useState('');
   useEffect(() => {
-    api<Stats>('/stats').then(setStats).catch((e: Error) => setErr(e.message));
-    api<Rec[]>('/records').then(setRecords).catch(() => undefined);
-  }, []);
+    api<Stats>(`${base}/stats`).then(setStats).catch((e: Error) => setErr(shown(e, who)));
+    api<Rec[]>(`${base}/records`).then(setRecords).catch(() => undefined);
+  }, [base]);
   if (err) return <p className="notice">{err}</p>;
   if (!stats) return <p className="muted">Loading…</p>;
-  if (stats.total_workouts === 0) return <p className="muted pad">Finish your first workout and your stats appear here.</p>;
+  if (stats.total_workouts === 0) return <p className="muted pad">{who ? `${who} has not logged a workout yet.` : 'Finish your first workout and your stats appear here.'}</p>;
 
   const weeks: Point[] = stats.weeks.map((w) => {
     const d = new Date(`${w.week}T00:00:00`);
@@ -52,14 +56,15 @@ function Overview({ unit }: { unit: string }) {
   );
 }
 
-function Lifts({ unit }: { unit: string }) {
+function Lifts({ unit, base, who }: { unit: string } & Scope) {
   interface Lift { id: string; name: string; kind: string; sessions: number }
   interface Pt { date: string; e1rm: number; top_weight: number; top_reps: number; volume: number }
   const [lifts, setLifts] = useState<Lift[] | null>(null);
   const [open, setOpen] = useState<Lift | null>(null);
   const [pts, setPts] = useState<Pt[] | null>(null);
-  useEffect(() => { api<Lift[]>('/progress').then(setLifts).catch(() => setLifts([])); }, []);
-  useEffect(() => { if (open) { setPts(null); api<Pt[]>(`/progress/${open.id}`).then(setPts).catch(() => setPts([])); } }, [open]);
+  const [err, setErr] = useState('');
+  useEffect(() => { api<Lift[]>(`${base}/progress`).then(setLifts).catch((e: Error) => { setErr(shown(e, who)); setLifts([]); }); }, [base]);
+  useEffect(() => { if (open) { setPts(null); api<Pt[]>(`${base}/progress/${open.id}`).then(setPts).catch(() => setPts([])); } }, [open, base]);
 
   if (open) {
     const reps = open.kind === 'bodyweight';
@@ -84,7 +89,8 @@ function Lifts({ unit }: { unit: string }) {
     );
   }
   if (!lifts) return <p className="muted">Loading…</p>;
-  if (lifts.length === 0) return <p className="muted pad">Log a workout with weights and your lifts show up here.</p>;
+  if (err) return <p className="notice">{err}</p>;
+  if (lifts.length === 0) return <p className="muted pad">{who ? `${who} has not logged any lifts yet.` : 'Log a workout with weights and your lifts show up here.'}</p>;
   return (
     <ul className="list">
       {lifts.map((l) => (
@@ -94,13 +100,13 @@ function Lifts({ unit }: { unit: string }) {
   );
 }
 
-function Body() {
+function Body({ base, who }: Scope) {
   interface Entry { day: string; weight_kg: number }
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [value, setValue] = useState('');
   const [err, setErr] = useState('');
-  const load = () => api<Entry[]>('/body').then((e) => setEntries([...e].reverse())).catch((e: Error) => setErr(e.message));
-  useEffect(() => { void load(); }, []);
+  const load = () => api<Entry[]>(`${base}/body`).then((e) => setEntries([...e].reverse())).catch((e: Error) => { setErr(shown(e, who)); setEntries([]); });
+  useEffect(() => { void load(); }, [base]);
 
   async function save() {
     const kg = Number(value.replace(',', '.'));
@@ -117,10 +123,12 @@ function Body() {
   const first = entries?.[0];
   return (
     <>
-      <div className="row">
-        <input inputMode="decimal" placeholder="Today's weight (kg)" value={value} onChange={(e) => setValue(e.target.value)} aria-label="Body weight in kilograms" />
-        <button className="secondary fit" onClick={save}>Save</button>
-      </div>
+      {!who && (
+        <div className="row">
+          <input inputMode="decimal" placeholder="Today's weight (kg)" value={value} onChange={(e) => setValue(e.target.value)} aria-label="Body weight in kilograms" />
+          <button className="secondary fit" onClick={save}>Save</button>
+        </div>
+      )}
       {err && <p className="notice">{err}</p>}
       {entries && entries.length > 0 && latest && first && (
         <>
@@ -129,12 +137,14 @@ function Body() {
           <LineChart points={points} unit=" kg" label="Body weight" />
         </>
       )}
-      {entries && entries.length === 0 && <p className="muted pad">Log your weight to see the trend. Trainers only see this if you allow it in the Coach tab.</p>}
+      {entries && entries.length === 0 && !err && (
+        <p className="muted pad">{who ? `${who} has not logged their weight yet.` : 'Log your weight to see the trend. Trainers only see this if you allow it in the Coach tab.'}</p>
+      )}
     </>
   );
 }
 
-export function Progress({ unit }: { unit: string }) {
+export function Progress({ unit, base = '', who }: { unit: string } & Partial<Scope>) {
   const [panel, setPanel] = useState<Panel>('overview');
   return (
     <section>
@@ -143,10 +153,10 @@ export function Progress({ unit }: { unit: string }) {
           <button key={key} role="tab" aria-selected={panel === key} onClick={() => setPanel(key)}>{label}</button>
         ))}
       </div>
-      {panel === 'overview' && <Overview unit={unit} />}
-      {panel === 'lifts' && <Lifts unit={unit} />}
-      {panel === 'history' && <WorkoutList path="/workouts" empty="No workouts yet. Finish one and it shows up here." />}
-      {panel === 'body' && <Body />}
+      {panel === 'overview' && <Overview unit={unit} base={base} who={who} />}
+      {panel === 'lifts' && <Lifts unit={unit} base={base} who={who} />}
+      {panel === 'history' && <WorkoutList path={`${base}/workouts`} empty={who ? `${who} has no workouts to show yet.` : 'No workouts yet. Finish one and it shows up here.'} />}
+      {panel === 'body' && <Body base={base} who={who} />}
     </section>
   );
 }

@@ -173,3 +173,35 @@ test('payload and summary count only completed sets; warm-ups excluded from volu
   assert.equal(mmss(75), '1:15');
   assert.equal(mmss(-3), '0:00');
 });
+
+import { assertCanView, HttpError } from './access.ts';
+import type { Db } from './db.ts';
+
+// A fake database that answers the one query assertCanView makes, from an in-memory list of links.
+const links = [
+  { trainer_id: 'T1', trainee_id: 'A', status: 'active', can_view_workouts: true, can_view_body: false, can_view_photos: false },
+  { trainer_id: 'T2', trainee_id: 'A', status: 'active', can_view_workouts: false, can_view_body: true, can_view_photos: false },
+];
+const fakeDb = {
+  query: async (_sql: string, p: string[]) => ({ rows: links.filter((l) => l.trainer_id === p[0] && l.trainee_id === p[1] && l.status === 'active') }),
+} as unknown as Db;
+const denied = (v: string, o: string, scope: 'workouts' | 'body' | 'photos') =>
+  assert.rejects(() => assertCanView(fakeDb, v, o, scope), (e: unknown) => e instanceof HttpError && e.status === 403);
+
+test('access: owners always see their own data', async () => {
+  await assertCanView(fakeDb, 'A', 'A', 'photos');
+});
+
+test('access: a trainer sees only what the trainee shared', async () => {
+  await assertCanView(fakeDb, 'T1', 'A', 'workouts');
+  await denied('T1', 'A', 'body');
+  await denied('T1', 'A', 'photos');
+  await assertCanView(fakeDb, 'T2', 'A', 'body');
+  await denied('T2', 'A', 'workouts');
+});
+
+test('access: strangers and reversed roles are refused', async () => {
+  await denied('STRANGER', 'A', 'workouts');
+  await denied('A', 'T1', 'workouts'); // a trainee cannot read their trainer's data
+  await denied('T1', 'B', 'workouts'); // a trainer cannot read someone they are not linked to
+});

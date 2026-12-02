@@ -8,14 +8,8 @@ import { pool, tx } from "./db.js";
 import { notify } from "./bot.js";
 import { validateInitData } from "./telegram-auth.js";
 import { mimeFor, safeJoin } from "./static.js";
+import { activeLink, assertCanView, HttpError } from "./access.js";
 import { bestOf, detectPrs, progressByWorkout, workoutVolume } from "./training.js";
-class HttpError extends Error {
-    status;
-    constructor(status, message) {
-        super(message);
-        this.status = status;
-    }
-}
 // ---------- validation schemas ----------
 const id = z.string().uuid();
 const setType = z.enum(['warmup', 'normal', 'drop', 'rest_pause']);
@@ -66,19 +60,6 @@ const workoutBody = z.object({
         .min(1)
         .max(60),
 });
-/** The active coaching link for this trainer and trainee, or null. */
-async function activeLink(db, trainerId, traineeId) {
-    const { rows } = await db.query(`SELECT * FROM coach_links WHERE trainer_id = $1 AND trainee_id = $2 AND status = 'active'`, [trainerId, traineeId]);
-    return rows[0] ?? null;
-}
-/** Owners can always see their own data; trainers need an active link with the matching permission. */
-async function assertCanView(db, viewerId, ownerId, scope) {
-    if (viewerId === ownerId)
-        return;
-    const link = await activeLink(db, viewerId, ownerId);
-    if (!link || !link[`can_view_${scope}`])
-        throw new HttpError(403, 'Not allowed to view this');
-}
 // ---------- routines ----------
 async function insertRoutineExercises(db, routineId, exercises) {
     for (const [i, ex] of exercises.entries()) {
@@ -111,6 +92,39 @@ const ROUTINES_SQL = `
     ), '[]') AS exercises
   FROM routines r
   WHERE r.owner_id = $1`;
+// ---------- progress readers (shared by the trainee and trainer views) ----------
+async function recordsFor(uid) {
+    const { rows } = await pool.query(`SELECT pr.exercise_id, e.name, pr.kind, max(pr.value) AS value, max(pr.achieved_at) AS achieved_at
+     FROM personal_records pr JOIN exercises e ON e.id = pr.exercise_id
+     WHERE pr.user_id = $1 GROUP BY pr.exercise_id, e.name, pr.kind ORDER BY e.name`, [uid]);
+    return rows;
+}
+async function liftsFor(uid) {
+    const { rows } = await pool.query(`SELECT e.id, e.name, e.kind, count(DISTINCT w.id)::int AS sessions, max(w.started_at) AS last_at
+     FROM workout_exercises we JOIN workouts w ON w.id = we.workout_id JOIN exercises e ON e.id = we.exercise_id
+     WHERE w.user_id = $1 AND e.kind IN ('weights', 'bodyweight')
+     GROUP BY e.id, e.name, e.kind ORDER BY max(w.started_at) DESC LIMIT 50`, [uid]);
+    return rows;
+}
+async function liftProgressFor(uid, exerciseId) {
+    const { rows } = await pool.query(`SELECT w.id AS workout_id, w.started_at, s.set_type, s.weight, s.reps, s.seconds, s.completed
+     FROM sets s JOIN workout_exercises we ON we.id = s.workout_exercise_id JOIN workouts w ON w.id = we.workout_id
+     WHERE w.user_id = $1 AND we.exercise_id = $2 ORDER BY w.started_at, s.set_number`, [uid, exerciseId]);
+    return progressByWorkout(rows);
+}
+async function statsFor(uid) {
+    const weeks = await pool.query(`SELECT g::date AS week, COALESCE(c.n, 0)::int AS workouts
+     FROM generate_series(date_trunc('week', now()) - interval '7 weeks', date_trunc('week', now()), interval '1 week') g
+     LEFT JOIN (SELECT date_trunc('week', started_at) AS w, count(*) AS n FROM workouts WHERE user_id = $1 GROUP BY 1) c ON c.w = g
+     ORDER BY g`, [uid]);
+    const totals = await pool.query(`SELECT (SELECT count(*) FROM workouts WHERE user_id = $1)::int AS total_workouts,
+            (SELECT count(*) FROM workouts WHERE user_id = $1 AND started_at > now() - interval '30 days')::int AS workouts_30d,
+            COALESCE((SELECT sum(s.weight * s.reps) FROM sets s
+                      JOIN workout_exercises we ON we.id = s.workout_exercise_id JOIN workouts w ON w.id = we.workout_id
+                      WHERE w.user_id = $1 AND w.started_at > now() - interval '30 days' AND s.completed AND s.set_type <> 'warmup'), 0) AS volume_30d,
+            (SELECT count(*) FROM personal_records WHERE user_id = $1)::int AS pr_count`, [uid]);
+    return { weeks: weeks.rows, ...totals.rows[0] };
+}
 // ---------- app ----------
 export function buildApp() {
     const app = Fastify({ logger: true });
@@ -344,41 +358,25 @@ export function buildApp() {
         return Object.fromEntries(rows.map((r) => [r.exercise_id, r.sets]));
     });
     // ----- progress -----
-    app.get('/api/records', async (req) => {
-        const { rows } = await pool.query(`SELECT pr.exercise_id, e.name, pr.kind, max(pr.value) AS value, max(pr.achieved_at) AS achieved_at
-       FROM personal_records pr JOIN exercises e ON e.id = pr.exercise_id
-       WHERE pr.user_id = $1 GROUP BY pr.exercise_id, e.name, pr.kind ORDER BY e.name`, [req.user.id]);
-        return rows;
-    });
+    // Each read is served twice: for the signed-in user, and for a trainer looking at a client
+    // (same data, but only if the client allows it).
+    const clientOf = async (req, scope) => {
+        const { traineeId } = z.object({ traineeId: id }).parse(req.params);
+        await assertCanView(pool, req.user.id, traineeId, scope);
+        return traineeId;
+    };
+    const exerciseParam = (req) => z.object({ exerciseId: id }).parse(req.params).exerciseId;
+    const CLIENT = '/api/coach/clients/:traineeId';
+    app.get('/api/records', async (req) => recordsFor(req.user.id));
+    app.get(`${CLIENT}/records`, async (req) => recordsFor(await clientOf(req, 'workouts')));
     // Exercises with history, most recently trained first, for the strength charts.
-    app.get('/api/progress', async (req) => {
-        const { rows } = await pool.query(`SELECT e.id, e.name, e.kind, count(DISTINCT w.id)::int AS sessions, max(w.started_at) AS last_at
-       FROM workout_exercises we JOIN workouts w ON w.id = we.workout_id JOIN exercises e ON e.id = we.exercise_id
-       WHERE w.user_id = $1 AND e.kind IN ('weights', 'bodyweight')
-       GROUP BY e.id, e.name, e.kind ORDER BY max(w.started_at) DESC LIMIT 50`, [req.user.id]);
-        return rows;
-    });
-    app.get('/api/progress/:exerciseId', async (req) => {
-        const { exerciseId } = z.object({ exerciseId: id }).parse(req.params);
-        const { rows } = await pool.query(`SELECT w.id AS workout_id, w.started_at, s.set_type, s.weight, s.reps, s.seconds, s.completed
-       FROM sets s JOIN workout_exercises we ON we.id = s.workout_exercise_id JOIN workouts w ON w.id = we.workout_id
-       WHERE w.user_id = $1 AND we.exercise_id = $2 ORDER BY w.started_at, s.set_number`, [req.user.id, exerciseId]);
-        return progressByWorkout(rows);
-    });
+    app.get('/api/progress', async (req) => liftsFor(req.user.id));
+    app.get(`${CLIENT}/progress`, async (req) => liftsFor(await clientOf(req, 'workouts')));
+    app.get('/api/progress/:exerciseId', async (req) => liftProgressFor(req.user.id, exerciseParam(req)));
+    app.get(`${CLIENT}/progress/:exerciseId`, async (req) => liftProgressFor(await clientOf(req, 'workouts'), exerciseParam(req)));
     // Last 8 calendar weeks of activity (zeros included) plus headline numbers.
-    app.get('/api/stats', async (req) => {
-        const weeks = await pool.query(`SELECT g::date AS week, COALESCE(c.n, 0)::int AS workouts
-       FROM generate_series(date_trunc('week', now()) - interval '7 weeks', date_trunc('week', now()), interval '1 week') g
-       LEFT JOIN (SELECT date_trunc('week', started_at) AS w, count(*) AS n FROM workouts WHERE user_id = $1 GROUP BY 1) c ON c.w = g
-       ORDER BY g`, [req.user.id]);
-        const totals = await pool.query(`SELECT (SELECT count(*) FROM workouts WHERE user_id = $1)::int AS total_workouts,
-              (SELECT count(*) FROM workouts WHERE user_id = $1 AND started_at > now() - interval '30 days')::int AS workouts_30d,
-              COALESCE((SELECT sum(s.weight * s.reps) FROM sets s
-                        JOIN workout_exercises we ON we.id = s.workout_exercise_id JOIN workouts w ON w.id = we.workout_id
-                        WHERE w.user_id = $1 AND w.started_at > now() - interval '30 days' AND s.completed AND s.set_type <> 'warmup'), 0) AS volume_30d,
-              (SELECT count(*) FROM personal_records WHERE user_id = $1)::int AS pr_count`, [req.user.id]);
-        return { weeks: weeks.rows, ...totals.rows[0] };
-    });
+    app.get('/api/stats', async (req) => statsFor(req.user.id));
+    app.get(`${CLIENT}/stats`, async (req) => statsFor(await clientOf(req, 'workouts')));
     app.put('/api/body', async (req) => {
         const b = z.object({ day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), weight_kg: z.number().min(20).max(500) }).parse(req.body);
         const { rows } = await pool.query(`INSERT INTO body_metrics (user_id, day, weight_kg) VALUES ($1, $2::date, $3)
