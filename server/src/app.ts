@@ -568,7 +568,7 @@ export function buildApp(): FastifyInstance {
 
   app.get('/api/coach/clients', async (req) => {
     const { rows } = await pool.query(
-      `SELECT cl.id AS link_id, u.id AS user_id, u.first_name, u.username,
+      `SELECT cl.id AS link_id, u.id AS user_id, u.first_name, u.username, u.unit,
               cl.can_view_workouts, cl.can_view_body, cl.can_view_photos, cl.accepted_at,
               CASE WHEN cl.can_view_workouts THEN (SELECT max(started_at) FROM workouts w WHERE w.user_id = u.id) END AS last_workout,
               CASE WHEN cl.can_view_workouts THEN (SELECT count(*) FROM workouts w WHERE w.user_id = u.id AND w.started_at > now() - interval '7 days')::int END AS workouts_7d

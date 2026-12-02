@@ -1,5 +1,6 @@
 import { api, ApiError } from './api';
 import { type Draft, toPayload } from './draft';
+import { DEFAULT_SETUP, type Unit } from './plates';
 
 export type Payload = ReturnType<typeof toPayload>;
 
@@ -55,3 +56,14 @@ export async function flushPending(): Promise<{ prs: Pr[]; sent: number }> {
   write(PENDING, remaining);
   return { prs, sent };
 }
+
+export interface PlateSetup { bar: number; plates: number[] }
+
+/** Equipment differs per gym, so the bar and plate setup live on the device, per unit. */
+export function loadPlates(unit: Unit): PlateSetup {
+  const saved = read<Partial<PlateSetup> | null>(`ll.plates.${unit}`, null);
+  const bar = typeof saved?.bar === 'number' && saved.bar > 0 ? saved.bar : DEFAULT_SETUP[unit].bar;
+  const plates = Array.isArray(saved?.plates) ? saved!.plates.filter((p) => typeof p === 'number' && p > 0) : DEFAULT_SETUP[unit].plates;
+  return { bar, plates };
+}
+export const savePlates = (unit: Unit, setup: PlateSetup) => write(`ll.plates.${unit}`, setup);

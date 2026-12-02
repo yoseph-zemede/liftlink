@@ -108,6 +108,9 @@ render.yaml, vercel.json  host settings
   Routines assigned by a trainer show up here too.
 - Progress tab: weekly activity, 30-day totals, personal records, a strength chart per lift (estimated 1RM, or reps for
   bodyweight moves), workout history, and a body-weight trend.
+- While logging a weighted set, tapping the weight shows which plates go on each side of the bar
+  (for example "Per side: 25 + 5 + 1.25"), or the closest weight your plates can make.
+- Settings tab: kg or lb, bar weight and the plates your gym has (saved on the device).
 - Coach tab: choose exactly what each trainer can see (workouts, body weight, photos) and end the link at any time.
 
 **Trainer**
@@ -120,6 +123,6 @@ render.yaml, vercel.json  host settings
 
 1. Progress photos
 2. Rep-range (double) progression, deload weeks and multi-week programs
-3. Plate math and gym equipment settings, kg/lb switch
+3. Multiple gym profiles (different bars and plates per gym)
 4. Imports from Strong/Hevy/FitNotes, CSV export
 5. Trainer notes per client, supersets, exercise media

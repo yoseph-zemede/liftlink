@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, tg } from './api';
 import { Progress } from './Progress';
 
-interface Client { link_id: string; user_id: string; first_name: string; last_workout: string | null; workouts_7d: number | null; can_view_workouts: boolean; can_view_body: boolean }
+interface Client { link_id: string; user_id: string; first_name: string; last_workout: string | null; workouts_7d: number | null; can_view_workouts: boolean; can_view_body: boolean; unit: 'kg' | 'lb' }
 interface Trainer { link_id: string; first_name: string; can_view_workouts: boolean; can_view_body: boolean; can_view_photos: boolean }
 
 const perms = [
@@ -80,7 +80,7 @@ export function Coach({ startParam }: { startParam: string | null }) {
         <h2>{selected.first_name}</h2>
         {msg && <p className="notice">{msg}</p>}
         <Assign client={selected} onDone={setMsg} />
-        <Progress unit="kg" base={`/coach/clients/${selected.user_id}`} who={selected.first_name} />
+        <Progress unit={selected.unit} base={`/coach/clients/${selected.user_id}`} who={selected.first_name} />
       </section>
     );
   }

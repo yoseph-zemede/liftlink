@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { api, haptic } from './api';
 import { Picker } from './Picker';
 import { RestTimer, type Rest } from './Timer';
@@ -6,7 +6,8 @@ import {
   DEFAULT_REST_SECONDS, draftFromRoutine, emptyDraft, mmss, newSet, setsFromLast, summarize, toPayload, toggleWarmup,
   type Draft, type LastMap, type Routine,
 } from './draft';
-import { flushPending, loadDraft, pendingCount, queueWorkout, saveDraft } from './store';
+import { describePlates, platesFor, type Unit } from './plates';
+import { flushPending, loadDraft, loadPlates, pendingCount, queueWorkout, saveDraft } from './store';
 
 interface Result {
   name: string; sets: number; volume: number; minutes: number; offline: boolean;
@@ -28,7 +29,7 @@ function useElapsed(startIso: string | undefined) {
 const fetchLast = (ids: string[]) =>
   ids.length ? api<LastMap>(`/last?ids=${ids.join(',')}`).catch(() => ({}) as LastMap) : Promise.resolve({} as LastMap);
 
-export function Workout({ unit }: { unit: string }) {
+export function Workout({ unit }: { unit: Unit }) {
   const [draft, setDraft] = useState<Draft | null>(loadDraft);
   const [routines, setRoutines] = useState<Routine[] | null>(null);
   const [picking, setPicking] = useState(false);
@@ -36,6 +37,8 @@ export function Workout({ unit }: { unit: string }) {
   const [rest, setRest] = useState<Rest | null>(null);
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
+  const [focus, setFocus] = useState<{ i: number; j: number } | null>(null);
+  const plateSetup = loadPlates(unit);
   const elapsed = useElapsed(draft?.started_at);
 
   useEffect(() => saveDraft(draft), [draft]);
@@ -152,18 +155,24 @@ export function Workout({ unit }: { unit: string }) {
           {ex.note && <p className="note">{ex.note}</p>}
           <div className="set head-row" aria-hidden="true"><span>Set</span><span>Last</span><span>{unit}</span><span>Reps</span><span /></div>
           {ex.sets.map((s, j) => (
-            <div className={`set ${s.done ? 'done' : ''}`} key={j}>
+            <Fragment key={j}>
+            <div className={`set ${s.done ? 'done' : ''}`}>
               <button className={`n ${s.set_type === 'warmup' ? 'warm' : ''}`} onClick={() => update((d) => { d.exercises[i].sets[j].set_type = toggleWarmup(s.set_type); })}
                 aria-label={`Set ${j + 1}, ${s.set_type === 'warmup' ? 'warm-up' : 'working'}. Tap to switch`}>
                 {s.set_type === 'warmup' ? 'W' : j + 1 - ex.sets.slice(0, j).filter((x) => x.set_type === 'warmup').length}
               </button>
               <span className="prev">{s.prev ?? '–'}</span>
               <input inputMode="decimal" value={s.weight} aria-label={`Set ${j + 1} weight`}
+                onFocus={() => setFocus({ i, j })}
                 onChange={(e) => update((d) => { d.exercises[i].sets[j].weight = e.target.value; })} />
               <input inputMode="numeric" value={s.reps} aria-label={`Set ${j + 1} reps`}
                 onChange={(e) => update((d) => { d.exercises[i].sets[j].reps = e.target.value; })} />
               <button className="check" aria-pressed={s.done} aria-label={s.done ? 'Undo set' : 'Complete set'} onClick={() => toggleDone(i, j)}>{s.done ? '✓' : ''}</button>
             </div>
+            {focus?.i === i && focus.j === j && ex.kind === 'weights' && Number(s.weight) > 0 && (
+              <p className="plates" role="status">{describePlates(platesFor(Number(s.weight), plateSetup.bar, plateSetup.plates), plateSetup.bar, unit)}</p>
+            )}
+            </Fragment>
           ))}
           <div className="row">
             <button className="ghost" onClick={() => update((d) => {

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { api } from './api';
 import { BarChart, LineChart, type Point } from './Charts';
 import { WorkoutList } from './History';
+import { kgToUnit, unitToKg, type Unit } from './plates';
 
 type Panel = 'overview' | 'lifts' | 'history' | 'body';
 const PANELS: [Panel, string][] = [['overview', 'Overview'], ['lifts', 'Lifts'], ['history', 'History'], ['body', 'Body']];
@@ -100,7 +101,7 @@ function Lifts({ unit, base, who }: { unit: string } & Scope) {
   );
 }
 
-function Body({ base, who }: Scope) {
+function Body({ base, who, unit }: Scope & { unit: Unit }) {
   interface Entry { day: string; weight_kg: number }
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [value, setValue] = useState('');
@@ -109,8 +110,9 @@ function Body({ base, who }: Scope) {
   useEffect(() => { void load(); }, [base]);
 
   async function save() {
-    const kg = Number(value.replace(',', '.'));
-    if (!Number.isFinite(kg) || kg < 20 || kg > 500) { setErr('Enter a weight between 20 and 500 kg.'); return; }
+    const typed = Number(value.replace(',', '.'));
+    const kg = unitToKg(unit, typed);
+    if (!Number.isFinite(typed) || kg < 20 || kg > 500) { setErr(`Enter a realistic body weight in ${unit}.`); return; }
     setErr('');
     try {
       await api('/body', { method: 'PUT', body: { day: new Date().toLocaleDateString('sv-SE'), weight_kg: kg } });
@@ -118,23 +120,23 @@ function Body({ base, who }: Scope) {
     } catch (e) { setErr((e as Error).message); }
   }
 
-  const points: Point[] = (entries ?? []).map((e) => ({ label: shortDate(`${e.day}T00:00:00`), value: e.weight_kg }));
+  const points: Point[] = (entries ?? []).map((e) => ({ label: shortDate(`${e.day}T00:00:00`), value: kgToUnit(unit, e.weight_kg) }));
   const latest = entries?.at(-1);
   const first = entries?.[0];
   return (
     <>
       {!who && (
         <div className="row">
-          <input inputMode="decimal" placeholder="Today's weight (kg)" value={value} onChange={(e) => setValue(e.target.value)} aria-label="Body weight in kilograms" />
+          <input inputMode="decimal" placeholder={`Today's weight (${unit})`} value={value} onChange={(e) => setValue(e.target.value)}  aria-label={`Body weight in ${unit}`} />
           <button className="secondary fit" onClick={save}>Save</button>
         </div>
       )}
       {err && <p className="notice">{err}</p>}
       {entries && entries.length > 0 && latest && first && (
         <>
-          <p className="muted">Latest: <strong>{latest.weight_kg} kg</strong>
-            {entries.length > 1 && ` (${latest.weight_kg - first.weight_kg > 0 ? '+' : ''}${(latest.weight_kg - first.weight_kg).toFixed(1)} kg since ${shortDate(`${first.day}T00:00:00`)})`}</p>
-          <LineChart points={points} unit=" kg" label="Body weight" />
+          <p className="muted">Latest: <strong>{kgToUnit(unit, latest.weight_kg)} {unit}</strong>
+            {entries.length > 1 && ` (${points.at(-1)!.value - points[0].value > 0 ? '+' : ''}${(points.at(-1)!.value - points[0].value).toFixed(1)} ${unit} since ${shortDate(`${first.day}T00:00:00`)})`}</p>
+          <LineChart points={points} unit={` ${unit}`} label="Body weight" />
         </>
       )}
       {entries && entries.length === 0 && !err && (
@@ -156,7 +158,7 @@ export function Progress({ unit, base = '', who }: { unit: string } & Partial<Sc
       {panel === 'overview' && <Overview unit={unit} base={base} who={who} />}
       {panel === 'lifts' && <Lifts unit={unit} base={base} who={who} />}
       {panel === 'history' && <WorkoutList path={`${base}/workouts`} empty={who ? `${who} has no workouts to show yet.` : 'No workouts yet. Finish one and it shows up here.'} />}
-      {panel === 'body' && <Body base={base} who={who} />}
+      {panel === 'body' && <Body base={base} who={who} unit={unit as Unit} />}
     </section>
   );
 }

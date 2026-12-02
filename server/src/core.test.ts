@@ -247,3 +247,45 @@ test('progression: applied to the next workout, with a note, warm-ups untouched'
   const decimal = draftFromRoutine(r, { sq: [{ weight: 62.6, reps: 5 }, { weight: 62.6, reps: 5 }] });
   assert.equal(decimal.exercises[0].sets[1].weight, '65.1'); // no floating point noise
 });
+
+import { platesFor, describePlates, kgToUnit, unitToKg, DEFAULT_SETUP } from '../../web/src/plates.ts';
+
+const KG = DEFAULT_SETUP.kg;
+
+test('plates: common kg loads', () => {
+  const r = platesFor(100, KG.bar, KG.plates); // 40 per side
+  assert.deepEqual(r.perSide, [{ plate: 25, count: 1 }, { plate: 15, count: 1 }]);
+  assert.equal(r.exact, true);
+  assert.equal(describePlates(platesFor(82.5, 20, KG.plates), 20, 'kg'), 'Per side: 25 + 5 + 1.25');
+  assert.equal(describePlates(platesFor(140, 20, KG.plates), 20, 'kg'), 'Per side: 2 × 25 + 10');
+  assert.equal(describePlates(platesFor(20, 20, KG.plates), 20, 'kg'), 'Just the bar.');
+});
+
+test('plates: lb loads and a custom bar', () => {
+  const lb = DEFAULT_SETUP.lb;
+  assert.equal(describePlates(platesFor(225, lb.bar, lb.plates), lb.bar, 'lb'), 'Per side: 2 × 45');
+  assert.equal(describePlates(platesFor(135, lb.bar, lb.plates), lb.bar, 'lb'), 'Per side: 45');
+  assert.equal(describePlates(platesFor(60, 15, [10, 5, 2.5]), 15, 'kg'), 'Per side: 2 × 10 + 2.5');
+});
+
+test('plates: impossible and awkward targets are handled honestly', () => {
+  const below = platesFor(15, 20, KG.plates);
+  assert.equal(below.belowBar, true);
+  assert.equal(describePlates(below, 20, 'kg'), 'That is below the 20 kg bar.');
+  const odd = platesFor(81, 20, KG.plates); // 30.5 per side is not makeable; smallest plate is 1.25
+  assert.equal(odd.exact, false);
+  assert.equal(odd.achievable, 80);
+  assert.match(describePlates(odd, 20, 'kg'), /closest: 80 kg/);
+  assert.equal(platesFor(21, 20, [5]).achievable, 20); // cannot add less than one pair
+  assert.equal(describePlates(platesFor(21, 20, [5]), 20, 'kg'), 'Closest is the bar alone (20 kg).');
+  assert.equal(platesFor(100, 20, []).perSide.length, 0); // no plates configured
+  assert.equal(platesFor(61.1, 20, [1.25, 2.5, 5, 10, 20]).achievable, 60); // no float drift
+});
+
+test('units: body weight conversion round-trips sensibly', () => {
+  assert.equal(kgToUnit('kg', 80.04), 80);
+  assert.equal(kgToUnit('lb', 80), 176.4);
+  assert.equal(unitToKg('lb', 176.4), 80.01);
+  assert.equal(unitToKg('kg', 80), 80);
+  assert.ok(Math.abs(kgToUnit('lb', unitToKg('lb', 180)) - 180) < 0.1);
+});

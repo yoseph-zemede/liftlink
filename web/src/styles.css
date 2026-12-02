@@ -119,3 +119,9 @@ select { flex: 1; min-height: 44px; padding: 8px 12px; border: 0; border-radius:
 .note { margin: 0 0 8px; padding: 8px 12px; border-radius: 10px; background: var(--bg); color: var(--pr); font-size: 14px; font-weight: 600; }
 .grow { flex: 1; margin-left: 0; color: var(--text); }
 .check-box { width: 22px; min-height: 22px; flex: none; }
+
+.plates { margin: 0 0 6px 44px; padding: 6px 12px; border-radius: 10px; background: var(--bg); color: var(--text); font-size: 14px; font-variant-numeric: tabular-nums; }
+.chips.wrap { flex-wrap: wrap; overflow: visible; }
+.segmented .seg { flex: 1; }
+.segmented .seg[aria-pressed='true'] { background: var(--bg); color: var(--text); font-weight: 600; box-shadow: 0 1px 3px rgba(0, 0, 0, .15); }
+nav button { font-size: 14px; }

@@ -4,9 +4,11 @@ import { Workout } from './Workout';
 import { Plan } from './Plan';
 import { Progress } from './Progress';
 import { Coach } from './Coach';
+import { Settings } from './Settings';
+import type { Unit } from './plates';
 
-interface Me { user: { first_name: string; unit: string }; clients: number; trainers: number; startParam: string | null }
-type Tab = 'train' | 'plan' | 'progress' | 'coach';
+interface Me { user: { first_name: string; unit: Unit }; clients: number; trainers: number; startParam: string | null }
+type Tab = 'train' | 'plan' | 'progress' | 'coach' | 'settings';
 
 function Diagnostics({ err }: { err: string }) {
   const [health, setHealth] = useState('checking…');
@@ -48,7 +50,7 @@ export function App() {
   if (err) return <Diagnostics err={err} />;
   if (!me) return <main><p className="muted">Loading…</p></main>;
 
-  const tabs: [Tab, string][] = [['train', 'Train'], ['plan', 'Plan'], ['progress', 'Progress'], ['coach', 'Coach']];
+  const tabs: [Tab, string][] = [['train', 'Train'], ['plan', 'Plan'], ['progress', 'Progress'], ['coach', 'Coach'], ['settings', 'Settings']];
   return (
     <>
       <main>
@@ -56,6 +58,7 @@ export function App() {
         {tab === 'plan' && <Plan />}
         {tab === 'progress' && <Progress unit={me.user.unit} />}
         {tab === 'coach' && <Coach startParam={startParam} />}
+        {tab === 'settings' && <Settings unit={me.user.unit} onUnit={(unit) => setMe({ ...me, user: { ...me.user, unit } })} />}
       </main>
       <nav>
         {tabs.map(([key, label]) => (
