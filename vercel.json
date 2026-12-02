@@ -1,0 +1,12 @@
+{
+  "framework": null,
+  "installCommand": "npm install && npm --prefix web install",
+  "buildCommand": "npm run build:web",
+  "outputDirectory": "web/dist",
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api"
+    }
+  ]
+}

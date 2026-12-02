@@ -1,0 +1,38 @@
+interface TelegramWebApp {
+  initData: string;
+  initDataUnsafe: { start_param?: string };
+  ready(): void;
+  expand(): void;
+  HapticFeedback?: { impactOccurred(s: 'light' | 'medium'): void; notificationOccurred(s: 'success' | 'error'): void };
+  openTelegramLink(url: string): void;
+}
+declare global {
+  interface Window { Telegram?: { WebApp: TelegramWebApp } }
+}
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) { super(message); this.status = status; }
+}
+
+export const tg = window.Telegram?.WebApp;
+const devUser = import.meta.env.VITE_DEV_USER as string | undefined; // browser-only testing, see README
+
+export async function api<T = unknown>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+  const headers: Record<string, string> = { 'content-type': 'application/json', 'ngrok-skip-browser-warning': '1' };
+  if (tg?.initData) headers.authorization = `tma ${tg.initData}`;
+  else if (devUser) headers['x-dev-user'] = devUser;
+
+  const res = await fetch(`/api${path}`, {
+    method: init.method ?? (init.body ? 'POST' : 'GET'),
+    headers,
+    body: init.body ? JSON.stringify(init.body) : undefined,
+  });
+  if (res.status === 204) return undefined as T;
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new ApiError(res.status, (data as { error?: string }).error ?? `Request failed (${res.status})`);
+  return data as T;
+}
+
+export const haptic = (kind: 'light' | 'success' = 'light') =>
+  kind === 'success' ? tg?.HapticFeedback?.notificationOccurred('success') : tg?.HapticFeedback?.impactOccurred('light');

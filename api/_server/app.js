@@ -1,0 +1,468 @@
+import Fastify from 'fastify';
+import { randomBytes } from 'node:crypto';
+import { readFile, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { z, ZodError } from 'zod';
+import { config } from "./config.js";
+import { pool, tx } from "./db.js";
+import { notify } from "./bot.js";
+import { validateInitData } from "./telegram-auth.js";
+import { mimeFor, safeJoin } from "./static.js";
+import { bestOf, detectPrs, workoutVolume } from "./training.js";
+class HttpError extends Error {
+    status;
+    constructor(status, message) {
+        super(message);
+        this.status = status;
+    }
+}
+// ---------- validation schemas ----------
+const id = z.string().uuid();
+const setType = z.enum(['warmup', 'normal', 'drop', 'rest_pause']);
+const plannedSet = z.object({
+    set_type: setType.default('normal'),
+    target_reps: z.number().int().min(0).max(1000).nullish(),
+    target_seconds: z.number().int().min(0).max(86400).nullish(),
+    target_weight: z.number().min(0).max(5000).nullish(),
+    target_rpe: z.number().min(1).max(10).nullish(),
+});
+const routineBody = z.object({
+    name: z.string().trim().min(1).max(80),
+    weekday: z.number().int().min(0).max(6).nullish(),
+    notes: z.string().max(2000).nullish(),
+    exercises: z
+        .array(z.object({
+        exercise_id: id,
+        superset_group: z.number().int().nullish(),
+        rest_seconds: z.number().int().min(0).max(900).nullish(),
+        backup_exercise_id: id.nullish(),
+        progression: z.enum(['linear', 'double', 'triple', 'time']).nullish(),
+        sets: z.array(plannedSet).max(30).default([]),
+    }))
+        .max(40),
+});
+const loggedSet = z.object({
+    set_type: setType.default('normal'),
+    weight: z.number().min(0).max(5000).nullish(),
+    reps: z.number().int().min(0).max(1000).nullish(),
+    seconds: z.number().int().min(0).max(86400).nullish(),
+    rpe: z.number().min(1).max(10).nullish(),
+    completed: z.boolean().default(true),
+});
+const workoutBody = z.object({
+    client_id: z.string().min(8).max(64), // generated on the device; makes offline retries idempotent
+    routine_id: id.nullish(),
+    name: z.string().trim().min(1).max(80),
+    started_at: z.coerce.date(),
+    ended_at: z.coerce.date(),
+    notes: z.string().max(2000).nullish(),
+    backfilled: z.boolean().default(false),
+    exercises: z
+        .array(z.object({
+        exercise_id: id,
+        swapped_from_exercise: id.nullish(),
+        sets: z.array(loggedSet).min(1).max(50),
+    }))
+        .min(1)
+        .max(60),
+});
+/** The active coaching link for this trainer and trainee, or null. */
+async function activeLink(db, trainerId, traineeId) {
+    const { rows } = await db.query(`SELECT * FROM coach_links WHERE trainer_id = $1 AND trainee_id = $2 AND status = 'active'`, [trainerId, traineeId]);
+    return rows[0] ?? null;
+}
+/** Owners can always see their own data; trainers need an active link with the matching permission. */
+async function assertCanView(db, viewerId, ownerId, scope) {
+    if (viewerId === ownerId)
+        return;
+    const link = await activeLink(db, viewerId, ownerId);
+    if (!link || !link[`can_view_${scope}`])
+        throw new HttpError(403, 'Not allowed to view this');
+}
+// ---------- routines ----------
+async function insertRoutine(db, ownerId, body, origin = {}) {
+    const { rows } = await db.query(`INSERT INTO routines (owner_id, name, weekday, notes, assigned_by, source_routine_id)
+     VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`, [ownerId, body.name, body.weekday ?? null, body.notes ?? null, origin.assignedBy ?? null, origin.sourceRoutineId ?? null]);
+    const routineId = rows[0].id;
+    for (const [i, ex] of body.exercises.entries()) {
+        const re = await db.query(`INSERT INTO routine_exercises (routine_id, exercise_id, position, superset_group, rest_seconds, backup_exercise_id, progression)
+       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`, [routineId, ex.exercise_id, i + 1, ex.superset_group ?? null, ex.rest_seconds ?? null, ex.backup_exercise_id ?? null, ex.progression ?? null]);
+        for (const [j, s] of ex.sets.entries()) {
+            await db.query(`INSERT INTO planned_sets (routine_exercise_id, set_number, set_type, target_reps, target_seconds, target_weight, target_rpe)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`, [re.rows[0].id, j + 1, s.set_type, s.target_reps ?? null, s.target_seconds ?? null, s.target_weight ?? null, s.target_rpe ?? null]);
+        }
+    }
+    return routineId;
+}
+const ROUTINES_SQL = `
+  SELECT r.id, r.name, r.weekday, r.notes, r.assigned_by, r.source_routine_id,
+    COALESCE((
+      SELECT json_agg(x ORDER BY x.position) FROM (
+        SELECT re.id, re.exercise_id, e.name AS exercise_name, e.kind, re.position, re.superset_group,
+               re.rest_seconds, re.backup_exercise_id, re.progression,
+               COALESCE((SELECT json_agg(ps ORDER BY ps.set_number) FROM planned_sets ps WHERE ps.routine_exercise_id = re.id), '[]') AS sets
+        FROM routine_exercises re JOIN exercises e ON e.id = re.exercise_id
+        WHERE re.routine_id = r.id
+      ) x
+    ), '[]') AS exercises
+  FROM routines r
+  WHERE r.owner_id = $1`;
+// ---------- app ----------
+export function buildApp() {
+    const app = Fastify({ logger: true });
+    app.setErrorHandler((err, _req, reply) => {
+        if (err instanceof ZodError)
+            return reply.code(400).send({ error: 'Invalid input', issues: err.issues });
+        if (err instanceof HttpError)
+            return reply.code(err.status).send({ error: err.message });
+        app.log.error(err);
+        return reply.code(500).send({ error: 'Something went wrong' });
+    });
+    app.get('/api/health', async () => ({ ok: true }));
+    // Every other /api route requires a valid Telegram identity.
+    app.addHook('preHandler', async (req) => {
+        if (!req.url.startsWith('/api/') || req.url === '/api/health')
+            return;
+        let tg;
+        const devUser = req.headers['x-dev-user'];
+        // Requests that came through a tunnel or proxy carry forwarding headers. Never honour the dev
+        // shortcut for them, even if ALLOW_DEV_AUTH was left on, or anyone with the ngrok URL could sign in as anyone.
+        const viaProxy = Boolean(req.headers['x-forwarded-for'] || req.headers['x-forwarded-host']);
+        if (config.allowDevAuth && !viaProxy && typeof devUser === 'string') {
+            tg = { id: Number(devUser), first_name: `Dev ${devUser}` };
+        }
+        else {
+            const header = req.headers.authorization ?? '';
+            if (!header.startsWith('tma '))
+                throw new HttpError(401, 'Missing Telegram credentials');
+            try {
+                const v = validateInitData(header.slice(4), config.botToken);
+                tg = v.user;
+                req.startParam = v.startParam;
+            }
+            catch {
+                throw new HttpError(401, 'Invalid Telegram credentials');
+            }
+        }
+        const { rows } = await pool.query(`INSERT INTO users (telegram_id, first_name, username, language)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (telegram_id) DO UPDATE SET first_name = EXCLUDED.first_name, username = EXCLUDED.username
+       RETURNING id, telegram_id, first_name, username, language, unit, week_start`, [tg.id, tg.first_name, tg.username ?? null, tg.language_code ?? 'en']);
+        req.user = rows[0];
+    });
+    // ----- profile -----
+    app.get('/api/me', async (req) => {
+        const { rows } = await pool.query(`SELECT (SELECT count(*) FROM coach_links WHERE trainer_id = $1 AND status = 'active')::int AS clients,
+              (SELECT count(*) FROM coach_links WHERE trainee_id = $1 AND status = 'active')::int AS trainers`, [req.user.id]);
+        return { user: req.user, ...rows[0], startParam: req.startParam ?? null };
+    });
+    app.patch('/api/me', async (req) => {
+        const body = z
+            .object({ unit: z.enum(['kg', 'lb']), week_start: z.union([z.literal(0), z.literal(1)]) })
+            .partial()
+            .parse(req.body);
+        const { rows } = await pool.query(`UPDATE users SET unit = COALESCE($2, unit), week_start = COALESCE($3, week_start)
+       WHERE id = $1 RETURNING id, telegram_id, first_name, username, language, unit, week_start`, [req.user.id, body.unit ?? null, body.week_start ?? null]);
+        return rows[0];
+    });
+    // ----- exercises -----
+    // Visible: the global catalogue, my own, and custom exercises from trainers I am linked to.
+    app.get('/api/exercises', async (req) => {
+        const q = z
+            .object({ q: z.string().max(60).optional(), muscle: z.string().max(40).optional() })
+            .parse(req.query);
+        const { rows } = await pool.query(`SELECT id, owner_id, name, primary_muscles, secondary_muscles, equipment, kind, per_side, media_url
+       FROM exercises
+       WHERE (owner_id IS NULL OR owner_id = $1
+              OR owner_id IN (SELECT trainer_id FROM coach_links WHERE trainee_id = $1 AND status = 'active'))
+         AND ($2::text IS NULL OR name ILIKE '%' || $2 || '%')
+         AND ($3::text IS NULL OR $3 = ANY(primary_muscles) OR $3 = ANY(secondary_muscles))
+       ORDER BY name LIMIT 100`, [req.user.id, q.q ?? null, q.muscle ?? null]);
+        return rows;
+    });
+    app.post('/api/exercises', async (req, reply) => {
+        const b = z
+            .object({
+            name: z.string().trim().min(1).max(80),
+            primary_muscles: z.array(z.string().max(40)).max(8).default([]),
+            secondary_muscles: z.array(z.string().max(40)).max(8).default([]),
+            equipment: z.string().max(40).nullish(),
+            kind: z.enum(['weights', 'bodyweight', 'timed', 'cardio']).default('weights'),
+            per_side: z.boolean().default(false),
+            instructions: z.string().max(4000).nullish(),
+        })
+            .parse(req.body);
+        const { rows } = await pool.query(`INSERT INTO exercises (owner_id, name, primary_muscles, secondary_muscles, equipment, kind, per_side, instructions)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`, [req.user.id, b.name, b.primary_muscles, b.secondary_muscles, b.equipment ?? null, b.kind, b.per_side, b.instructions ?? null]);
+        return reply.code(201).send(rows[0]);
+    });
+    // ----- routines -----
+    app.get('/api/routines', async (req) => {
+        const { rows } = await pool.query(`${ROUTINES_SQL} ORDER BY r.weekday NULLS LAST, r.created_at`, [req.user.id]);
+        return rows;
+    });
+    app.post('/api/routines', async (req, reply) => {
+        const body = routineBody.parse(req.body);
+        const routineId = await tx((c) => insertRoutine(c, req.user.id, body));
+        return reply.code(201).send({ id: routineId });
+    });
+    app.delete('/api/routines/:id', async (req, reply) => {
+        const { id: rid } = z.object({ id }).parse(req.params);
+        const r = await pool.query(`DELETE FROM routines WHERE id = $1 AND owner_id = $2`, [rid, req.user.id]);
+        if (!r.rowCount)
+            throw new HttpError(404, 'Routine not found');
+        return reply.code(204).send();
+    });
+    // ----- workouts -----
+    app.post('/api/workouts', async (req, reply) => {
+        const body = workoutBody.parse(req.body);
+        if (body.ended_at < body.started_at)
+            throw new HttpError(400, 'Workout ends before it starts');
+        const result = await tx(async (c) => {
+            const dup = await c.query(`SELECT id FROM workouts WHERE user_id = $1 AND client_id = $2`, [req.user.id, body.client_id]);
+            if (dup.rows[0])
+                return { id: dup.rows[0].id, duplicate: true, prs: [], volume: 0 };
+            const w = await c.query(`INSERT INTO workouts (user_id, routine_id, name, started_at, ended_at, notes, backfilled, client_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`, [req.user.id, body.routine_id ?? null, body.name, body.started_at, body.ended_at, body.notes ?? null, body.backfilled, body.client_id]);
+            const workoutId = w.rows[0].id;
+            const prs = [];
+            const allSets = [];
+            for (const [i, ex] of body.exercises.entries()) {
+                const kindRow = await c.query(`SELECT kind FROM exercises WHERE id = $1`, [ex.exercise_id]);
+                if (!kindRow.rows[0])
+                    throw new HttpError(400, 'Unknown exercise');
+                const kind = kindRow.rows[0].kind;
+                // History before inserting this workout's sets, so a session never competes with itself.
+                const hist = await c.query(`SELECT s.set_type, s.weight, s.reps, s.seconds, s.completed
+           FROM sets s JOIN workout_exercises we ON we.id = s.workout_exercise_id
+           JOIN workouts w ON w.id = we.workout_id
+           WHERE w.user_id = $1 AND we.exercise_id = $2`, [req.user.id, ex.exercise_id]);
+                const prev = bestOf(hist.rows);
+                const hasHistory = prev.e1rm > 0 || prev.reps > 0 || prev.weight > 0;
+                const we = await c.query(`INSERT INTO workout_exercises (workout_id, exercise_id, position, swapped_from_exercise)
+           VALUES ($1, $2, $3, $4) RETURNING id`, [workoutId, ex.exercise_id, i + 1, ex.swapped_from_exercise ?? null]);
+                for (const [j, s] of ex.sets.entries()) {
+                    await c.query(`INSERT INTO sets (workout_exercise_id, set_number, set_type, weight, reps, seconds, rpe, completed)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [we.rows[0].id, j + 1, s.set_type, s.weight ?? null, s.reps ?? null, s.seconds ?? null, s.rpe ?? null, s.completed]);
+                }
+                allSets.push(...ex.sets);
+                for (const pr of detectPrs(kind, hasHistory ? prev : null, ex.sets, body.backfilled)) {
+                    await c.query(`INSERT INTO personal_records (user_id, exercise_id, kind, value, workout_id, achieved_at)
+             VALUES ($1, $2, $3, $4, $5, $6)`, [req.user.id, ex.exercise_id, pr.kind, pr.value, workoutId, body.ended_at]);
+                    prs.push({ exercise_id: ex.exercise_id, ...pr });
+                }
+            }
+            return { id: workoutId, duplicate: false, prs, volume: workoutVolume(allSets) };
+        });
+        if (!result.duplicate && !body.backfilled) {
+            await notifyTrainers(req.user, body.name, new Set(result.prs.map((p) => p.exercise_id)).size);
+        }
+        return reply.code(result.duplicate ? 200 : 201).send(result);
+    });
+    const SUMMARY_SQL = `
+    SELECT w.id, w.name, w.started_at, w.ended_at, w.backfilled,
+           (SELECT count(*) FROM workout_exercises we WHERE we.workout_id = w.id)::int AS exercise_count,
+           COALESCE((SELECT sum(s.weight * s.reps) FROM sets s JOIN workout_exercises we ON we.id = s.workout_exercise_id
+                     WHERE we.workout_id = w.id AND s.completed AND s.set_type <> 'warmup'), 0) AS volume,
+           (SELECT count(*) FROM personal_records pr WHERE pr.workout_id = w.id)::int AS pr_count
+    FROM workouts w WHERE w.user_id = $1
+    ORDER BY w.started_at DESC LIMIT $2 OFFSET $3`;
+    const pageQuery = z.object({
+        limit: z.coerce.number().int().min(1).max(100).default(30),
+        offset: z.coerce.number().int().min(0).default(0),
+    });
+    app.get('/api/workouts', async (req) => {
+        const p = pageQuery.parse(req.query);
+        return (await pool.query(SUMMARY_SQL, [req.user.id, p.limit, p.offset])).rows;
+    });
+    app.get('/api/workouts/:id', async (req) => {
+        const { id: wid } = z.object({ id }).parse(req.params);
+        const w = (await pool.query(`SELECT * FROM workouts WHERE id = $1`, [wid])).rows[0];
+        if (!w)
+            throw new HttpError(404, 'Workout not found');
+        await assertCanView(pool, req.user.id, w.user_id, 'workouts');
+        const exercises = (await pool.query(`SELECT we.id, we.exercise_id, e.name, e.kind, we.position,
+                COALESCE((SELECT json_agg(s ORDER BY s.set_number) FROM sets s WHERE s.workout_exercise_id = we.id), '[]') AS sets
+         FROM workout_exercises we JOIN exercises e ON e.id = we.exercise_id
+         WHERE we.workout_id = $1 ORDER BY we.position`, [wid])).rows;
+        const comments = (await pool.query(`SELECT c.id, c.body, c.created_at, c.author_id, u.first_name AS author_name
+         FROM comments c JOIN users u ON u.id = c.author_id WHERE c.workout_id = $1 ORDER BY c.created_at`, [wid])).rows;
+        return { ...w, exercises, comments };
+    });
+    app.delete('/api/workouts/:id', async (req, reply) => {
+        const { id: wid } = z.object({ id }).parse(req.params);
+        const r = await pool.query(`DELETE FROM workouts WHERE id = $1 AND user_id = $2`, [wid, req.user.id]);
+        if (!r.rowCount)
+            throw new HttpError(404, 'Workout not found');
+        return reply.code(204).send();
+    });
+    app.post('/api/workouts/:id/comments', async (req, reply) => {
+        const { id: wid } = z.object({ id }).parse(req.params);
+        const { body } = z.object({ body: z.string().trim().min(1).max(2000) }).parse(req.body);
+        const w = (await pool.query(`SELECT user_id, name FROM workouts WHERE id = $1`, [wid])).rows[0];
+        if (!w)
+            throw new HttpError(404, 'Workout not found');
+        await assertCanView(pool, req.user.id, w.user_id, 'workouts');
+        const { rows } = await pool.query(`INSERT INTO comments (workout_id, author_id, body) VALUES ($1, $2, $3) RETURNING id, body, created_at`, [wid, req.user.id, body]);
+        if (w.user_id !== req.user.id) {
+            const t = (await pool.query(`SELECT telegram_id FROM users WHERE id = $1`, [w.user_id])).rows[0];
+            await notify(t.telegram_id, `${req.user.first_name} commented on "${w.name}": ${body.slice(0, 200)}`);
+        }
+        return reply.code(201).send(rows[0]);
+    });
+    // ----- progress -----
+    app.get('/api/records', async (req) => {
+        const { rows } = await pool.query(`SELECT pr.exercise_id, e.name, pr.kind, max(pr.value) AS value, max(pr.achieved_at) AS achieved_at
+       FROM personal_records pr JOIN exercises e ON e.id = pr.exercise_id
+       WHERE pr.user_id = $1 GROUP BY pr.exercise_id, e.name, pr.kind ORDER BY e.name`, [req.user.id]);
+        return rows;
+    });
+    app.put('/api/body', async (req) => {
+        const b = z.object({ day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), weight_kg: z.number().min(20).max(500) }).parse(req.body);
+        const { rows } = await pool.query(`INSERT INTO body_metrics (user_id, day, weight_kg) VALUES ($1, $2::date, $3)
+       ON CONFLICT (user_id, day) DO UPDATE SET weight_kg = EXCLUDED.weight_kg RETURNING day, weight_kg`, [req.user.id, b.day, b.weight_kg]);
+        return rows[0];
+    });
+    const bodyHistory = (uid) => pool.query(`SELECT day, weight_kg FROM body_metrics WHERE user_id = $1 ORDER BY day DESC LIMIT 365`, [uid]);
+    app.get('/api/body', async (req) => (await bodyHistory(req.user.id)).rows);
+    // ----- coaching -----
+    const link = (token) => `https://t.me/${config.botUsername}/${config.miniAppShortName}?startapp=invite_${token}`;
+    app.post('/api/coach/invites', async (req, reply) => {
+        const token = randomBytes(16).toString('base64url');
+        await pool.query(`INSERT INTO coach_links (trainer_id, invite_token) VALUES ($1, $2)`, [req.user.id, token]);
+        return reply.code(201).send({ token, link: link(token) });
+    });
+    app.post('/api/coach/invites/:token/accept', async (req) => {
+        const { token } = z.object({ token: z.string().min(10).max(64) }).parse(req.params);
+        try {
+            const { rows } = await pool.query(`UPDATE coach_links SET trainee_id = $1, status = 'active', accepted_at = now()
+         WHERE invite_token = $2 AND status = 'pending' AND trainee_id IS NULL AND trainer_id <> $1
+         RETURNING id, trainer_id`, [req.user.id, token]);
+            if (!rows[0])
+                throw new HttpError(404, 'This invite is no longer valid');
+            const t = (await pool.query(`SELECT telegram_id, first_name FROM users WHERE id = $1`, [rows[0].trainer_id])).rows[0];
+            await notify(t.telegram_id, `${req.user.first_name} accepted your invite and is now your client.`);
+            return { link_id: rows[0].id, trainer: { id: rows[0].trainer_id, first_name: t.first_name } };
+        }
+        catch (e) {
+            if (e.code === '23505')
+                throw new HttpError(409, 'You are already linked to this trainer');
+            throw e;
+        }
+    });
+    app.get('/api/coach/clients', async (req) => {
+        const { rows } = await pool.query(`SELECT cl.id AS link_id, u.id AS user_id, u.first_name, u.username,
+              cl.can_view_workouts, cl.can_view_body, cl.can_view_photos, cl.accepted_at,
+              CASE WHEN cl.can_view_workouts THEN (SELECT max(started_at) FROM workouts w WHERE w.user_id = u.id) END AS last_workout,
+              CASE WHEN cl.can_view_workouts THEN (SELECT count(*) FROM workouts w WHERE w.user_id = u.id AND w.started_at > now() - interval '7 days')::int END AS workouts_7d
+       FROM coach_links cl JOIN users u ON u.id = cl.trainee_id
+       WHERE cl.trainer_id = $1 AND cl.status = 'active' ORDER BY u.first_name`, [req.user.id]);
+        return rows;
+    });
+    app.get('/api/coach/trainers', async (req) => {
+        const { rows } = await pool.query(`SELECT cl.id AS link_id, u.id AS user_id, u.first_name, u.username,
+              cl.can_view_workouts, cl.can_view_body, cl.can_view_photos
+       FROM coach_links cl JOIN users u ON u.id = cl.trainer_id
+       WHERE cl.trainee_id = $1 AND cl.status = 'active' ORDER BY u.first_name`, [req.user.id]);
+        return rows;
+    });
+    // Only the trainee decides what their trainer can see.
+    app.patch('/api/coach/links/:id/permissions', async (req) => {
+        const { id: lid } = z.object({ id }).parse(req.params);
+        const b = z
+            .object({ can_view_workouts: z.boolean(), can_view_body: z.boolean(), can_view_photos: z.boolean() })
+            .partial()
+            .parse(req.body);
+        const { rows } = await pool.query(`UPDATE coach_links SET
+         can_view_workouts = COALESCE($3, can_view_workouts),
+         can_view_body     = COALESCE($4, can_view_body),
+         can_view_photos   = COALESCE($5, can_view_photos)
+       WHERE id = $1 AND trainee_id = $2 AND status = 'active'
+       RETURNING id, can_view_workouts, can_view_body, can_view_photos`, [lid, req.user.id, b.can_view_workouts ?? null, b.can_view_body ?? null, b.can_view_photos ?? null]);
+        if (!rows[0])
+            throw new HttpError(404, 'Link not found');
+        return rows[0];
+    });
+    // Either side can end the relationship. Assigned routines stay with the trainee.
+    app.delete('/api/coach/links/:id', async (req, reply) => {
+        const { id: lid } = z.object({ id }).parse(req.params);
+        const r = await pool.query(`UPDATE coach_links SET status = 'ended' WHERE id = $1 AND status = 'active' AND (trainer_id = $2 OR trainee_id = $2)`, [lid, req.user.id]);
+        if (!r.rowCount)
+            throw new HttpError(404, 'Link not found');
+        return reply.code(204).send();
+    });
+    app.get('/api/coach/clients/:traineeId/workouts', async (req) => {
+        const { traineeId } = z.object({ traineeId: id }).parse(req.params);
+        await assertCanView(pool, req.user.id, traineeId, 'workouts');
+        const p = pageQuery.parse(req.query);
+        return (await pool.query(SUMMARY_SQL, [traineeId, p.limit, p.offset])).rows;
+    });
+    app.get('/api/coach/clients/:traineeId/body', async (req) => {
+        const { traineeId } = z.object({ traineeId: id }).parse(req.params);
+        await assertCanView(pool, req.user.id, traineeId, 'body');
+        return (await bodyHistory(traineeId)).rows;
+    });
+    // Copy-on-assign: the trainee gets their own routine, so later trainer edits never rewrite history.
+    app.post('/api/coach/clients/:traineeId/assign', async (req, reply) => {
+        const { traineeId } = z.object({ traineeId: id }).parse(req.params);
+        const { routine_id } = z.object({ routine_id: id }).parse(req.body);
+        if (!(await activeLink(pool, req.user.id, traineeId)))
+            throw new HttpError(403, 'Not your client');
+        const src = (await pool.query(`${ROUTINES_SQL} AND r.id = $2`, [req.user.id, routine_id])).rows[0];
+        if (!src)
+            throw new HttpError(404, 'Routine not found');
+        const copy = routineBody.parse({
+            name: src.name,
+            weekday: src.weekday,
+            notes: src.notes,
+            exercises: src.exercises.map((e) => ({
+                exercise_id: e.exercise_id,
+                superset_group: e.superset_group,
+                rest_seconds: e.rest_seconds,
+                backup_exercise_id: e.backup_exercise_id,
+                progression: e.progression,
+                sets: e.sets,
+            })),
+        });
+        const newId = await tx((c) => insertRoutine(c, traineeId, copy, { assignedBy: req.user.id, sourceRoutineId: routine_id }));
+        const t = (await pool.query(`SELECT telegram_id FROM users WHERE id = $1`, [traineeId])).rows[0];
+        await notify(t.telegram_id, `${req.user.first_name} assigned you a new routine: ${src.name}`);
+        return reply.code(201).send({ id: newId });
+    });
+    // ----- built web app (single origin, so one tunnel is enough) -----
+    app.setNotFoundHandler(async (req, reply) => {
+        if (req.method !== 'GET' || req.url.startsWith('/api/'))
+            return reply.code(404).send({ error: 'Not found' });
+        const pathname = req.url.split('?')[0];
+        const file = safeJoin(config.webDir, pathname);
+        if (!file)
+            return reply.code(400).send({ error: 'Bad path' });
+        let target = file;
+        try {
+            if ((await stat(file)).isDirectory())
+                target = join(file, 'index.html');
+        }
+        catch {
+            target = join(config.webDir, 'index.html'); // unknown path: let the single-page app handle it
+        }
+        try {
+            const body = await readFile(target);
+            const hashed = target.includes(`${join(config.webDir, 'assets')}`);
+            return reply
+                .header('content-type', mimeFor(target))
+                .header('cache-control', hashed ? 'public, max-age=31536000, immutable' : 'no-cache')
+                .send(body);
+        }
+        catch {
+            return reply.code(404).type('text/plain').send('The web app has not been built yet. Run "npm run build" in the project folder, then restart.');
+        }
+    });
+    return app;
+}
+/** Tell each trainer who may see this trainee's workouts that a session was finished. */
+async function notifyTrainers(trainee, workoutName, prExerciseCount) {
+    const { rows } = await pool.query(`SELECT u.telegram_id FROM coach_links cl JOIN users u ON u.id = cl.trainer_id
+     WHERE cl.trainee_id = $1 AND cl.status = 'active' AND cl.can_view_workouts`, [trainee.id]);
+    const prs = prExerciseCount ? `, new records on ${prExerciseCount} exercise${prExerciseCount > 1 ? 's' : ''}` : '';
+    await Promise.all(rows.map((r) => notify(r.telegram_id, `${trainee.first_name} finished ${workoutName}${prs}.`)));
+}

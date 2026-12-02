@@ -1,0 +1,27 @@
+import { existsSync } from 'node:fs';
+import { buildApp } from './app.ts';
+import { config } from './config.ts';
+import { bootstrap, ensureDatabase } from './db.ts';
+
+try {
+  await ensureDatabase();
+  await bootstrap();
+} catch (e) {
+  const err = e as { code?: string; message?: string };
+  if (err.code === 'ECONNREFUSED') {
+    console.error('\nCould not reach PostgreSQL at DATABASE_URL. Start your local PostgreSQL service first (see README, step 2).\n');
+  } else if (err.code === '28P01' || err.code === '28000') {
+    console.error('\nPostgreSQL rejected the username or password in DATABASE_URL.\n');
+  } else {
+    console.error('\nDatabase setup failed:', err.message ?? e, '\n');
+  }
+  process.exit(1);
+}
+
+const app = buildApp();
+await app.listen({ port: config.port, host: '0.0.0.0' });
+
+console.log(`\nLiftLink is running on http://localhost:${config.port}`);
+if (!existsSync(config.webDir)) console.log('Note: web app not built yet. Run "npm run build" in the project folder, then restart.');
+if (config.allowDevAuth) console.log('Dev login is ON for direct localhost requests only. Requests through ngrok are always refused.');
+console.log('Next: ngrok http ' + config.port + '\n');
