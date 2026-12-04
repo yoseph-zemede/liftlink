@@ -289,3 +289,324 @@ test('units: body weight conversion round-trips sensibly', () => {
   assert.equal(unitToKg('kg', 80), 80);
   assert.ok(Math.abs(kgToUnit('lb', unitToKg('lb', 180)) - 180) < 0.1);
 });
+
+import { decodeJpeg } from './photos.ts';
+
+const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0xff, 0xd9]);
+
+test('photos: accepts a JPEG, refuses everything else', () => {
+  assert.deepEqual([...decodeJpeg(jpeg.toString('base64'), 1000)], [...jpeg]);
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString('base64');
+  assert.throws(() => decodeJpeg(png, 1000), /JPEG/); // wrong type, even if renamed .jpg
+  assert.throws(() => decodeJpeg(Buffer.from('<script>alert(1)</script>').toString('base64'), 1000), /JPEG/);
+  assert.throws(() => decodeJpeg('not base64 !!', 1000), /valid/);
+  assert.throws(() => decodeJpeg('', 1000), /valid/);
+  assert.throws(() => decodeJpeg('/9j/', 1000), /valid/); // fewer than 4 bytes decoded
+});
+
+test('photos: size limits apply before and after decoding', () => {
+  const big = Buffer.concat([jpeg, Buffer.alloc(2000)]).toString('base64');
+  assert.throws(() => decodeJpeg(big, 1000), /too large/);
+  assert.throws(() => decodeJpeg('A'.repeat(5000), 1000), /too large/); // rejected before any decoding work
+  assert.ok(decodeJpeg(big, 5000).length > 2000);
+});
+
+import { fitWithin } from '../../web/src/imagefit.ts';
+
+test('image fitting keeps proportions, never enlarges, survives bad input', () => {
+  assert.deepEqual(fitWithin(4000, 3000, 1080), { width: 1080, height: 810 });
+  assert.deepEqual(fitWithin(3000, 4000, 320), { width: 240, height: 320 });
+  assert.deepEqual(fitWithin(800, 600, 1080), { width: 800, height: 600 }); // already small
+  assert.deepEqual(fitWithin(0, 0, 1080), { width: 1, height: 1 });
+  assert.deepEqual(fitWithin(10000, 1, 100), { width: 100, height: 1 }); // never collapses to 0
+});
+
+import { parseCsv, parseWorkouts, parseDate, parseDuration, num, convertWeight, exerciseKey, exportCsv, inferKind, ImportError } from './importer.ts';
+
+test('csv: quotes, embedded commas and newlines, CRLF, BOM, semicolons', () => {
+  assert.deepEqual(parseCsv('\uFEFFa,b\r\n"x, y","say ""hi"""\r\n'), [['a', 'b'], ['x, y', 'say "hi"']]);
+  assert.deepEqual(parseCsv('a,b\n"line1\nline2",2'), [['a', 'b'], ['line1\nline2', '2']]);
+  assert.deepEqual(parseCsv('a;b\n1,5;2'), [['a', 'b'], ['1,5', '2']]); // European export: semicolons, decimal commas
+  assert.deepEqual(parseCsv('a,b\n\n1,2\n,\n'), [['a', 'b'], ['1', '2']]); // blank rows dropped
+});
+
+test('import helpers: dates, durations, numbers, units, exercise names', () => {
+  assert.equal(parseDate('2024-01-15 18:30:00')?.toISOString(), '2024-01-15T18:30:00.000Z');
+  assert.equal(parseDate('2024-01-15')?.toISOString(), '2024-01-15T12:00:00.000Z');
+  assert.equal(parseDate('2024-01-15T18:30:00+0200')?.toISOString(), '2024-01-15T16:30:00.000Z');
+  assert.equal(parseDate('28 Jul 2025, 18:15')?.toISOString(), '2025-07-28T18:15:00.000Z');
+  assert.equal(parseDate('2 January 2024, 7:05')?.toISOString(), '2024-01-02T07:05:00.000Z');
+  assert.equal(parseDate('not a date'), null);
+  assert.equal(parseDate('2024-13-45'), null);
+  assert.equal(parseDuration('1h 5m'), 3900);
+  assert.equal(parseDuration('45m'), 2700);
+  assert.equal(parseDuration('01:02:00'), 3720);
+  assert.equal(parseDuration('1h 5m 30s'), 3930);
+  assert.equal(parseDuration('soon'), null);
+  assert.equal(num('82,5'), 82.5);
+  assert.equal(num(''), null);
+  assert.equal(num('abc'), null);
+  assert.equal(convertWeight(135, 'lb', 'kg'), 61.23);
+  assert.equal(convertWeight(100, 'kg', 'kg'), 100);
+  assert.equal(exerciseKey('Bench Press (Barbell)'), exerciseKey('Barbell Bench Press'));
+  assert.notEqual(exerciseKey('Bench Press (Dumbbell)'), exerciseKey('Barbell Bench Press'));
+});
+
+const STRONG = [
+  'Date,Workout Name,Duration,Exercise Name,Set Order,Weight,Reps,Distance,Seconds,Notes,Workout Notes,RPE',
+  '2026-05-11 18:30:00,Upper A,1h 2m,Bench Press (Barbell),W,60,10,0,0,,,',
+  '2026-05-11 18:30:00,Upper A,1h 2m,Bench Press (Barbell),1,100,5,0,0,,,8',
+  '2026-05-11 18:30:00,Upper A,1h 2m,Bench Press (Barbell),2,100,5,0,0,,,',
+  '2026-05-11 18:30:00,Upper A,1h 2m,Bench Press (Barbell),Rest Timer,0,0,0,90,,,',
+  '2026-05-11 18:30:00,Upper A,1h 2m,Plank,1,0,0,0,60,,,',
+  '2026-05-13 07:00:00,Lower,45m,Squat (Barbell),1,"140,5",5,0,0,,,',
+].join('\n');
+
+test('import Strong: groups workouts, warm-ups, rest rows, timed sets, decimal commas', () => {
+  const r = parseWorkouts(STRONG, 'kg', 'kg');
+  assert.equal(r.format, 'strong');
+  assert.equal(r.unitKnown, false); // plain "Weight" column: the person must say kg or lb
+  assert.equal(r.workouts.length, 2);
+  const [upper, lower] = r.workouts;
+  assert.equal(upper.name, 'Upper A');
+  assert.equal(upper.ended_at.getTime() - upper.started_at.getTime(), 62 * 60 * 1000);
+  assert.equal(upper.exercises.length, 2);
+  const bench = upper.exercises[0];
+  assert.deepEqual(bench.sets.map((s) => [s.set_type, s.weight, s.reps]), [['warmup', 60, 10], ['normal', 100, 5], ['normal', 100, 5]]);
+  assert.deepEqual(upper.exercises[1].sets, [{ set_type: 'normal', weight: null, reps: null, seconds: 60 }]);
+  assert.equal(lower.exercises[0].sets[0].weight, 140.5);
+  assert.equal(r.skippedRows, 1); // the rest-timer row
+  assert.equal(inferKind(bench.sets), 'weights');
+  assert.equal(inferKind(upper.exercises[1].sets), 'timed');
+});
+
+test('import Strong: weights converted into the unit used here', () => {
+  const lb = STRONG.replace('Weight,Reps', 'Weight (lb),Reps');
+  const r = parseWorkouts(lb, 'kg', 'kg');
+  assert.equal(r.unitKnown, true);
+  assert.equal(r.workouts[0].exercises[0].sets[1].weight, 45.36); // 100 lb in kg
+  const asLb = parseWorkouts(STRONG, 'lb', 'kg'); // file is kg (assumed), person uses lb
+  assert.equal(asLb.workouts[0].exercises[0].sets[1].weight, 220.46);
+});
+
+test('import Hevy: set types, explicit units, times from the file', () => {
+  const hevy = [
+    'title,start_time,end_time,description,exercise_title,superset_id,exercise_notes,set_index,set_type,weight_lbs,reps,distance_miles,duration_seconds,rpe',
+    'Push,"28 Jul 2025, 18:15","28 Jul 2025, 19:20",,Bench Press (Barbell),,,0,warmup,95,10,,,',
+    'Push,"28 Jul 2025, 18:15","28 Jul 2025, 19:20",,Bench Press (Barbell),,,1,normal,185,5,,,8',
+    'Push,"28 Jul 2025, 18:15","28 Jul 2025, 19:20",,Bench Press (Barbell),,,2,dropset,135,8,,,',
+    'Push,"28 Jul 2025, 18:15","28 Jul 2025, 19:20",,Bench Press (Barbell),,,3,failure,185,6,,,',
+  ].join('\n');
+  const r = parseWorkouts(hevy, 'lb', 'kg');
+  assert.equal(r.format, 'hevy');
+  assert.equal(r.unitKnown, true);
+  const w = r.workouts[0];
+  assert.equal(w.ended_at.getTime() - w.started_at.getTime(), 65 * 60 * 1000);
+  assert.deepEqual(w.exercises[0].sets.map((s) => [s.set_type, s.weight, s.reps]), [['warmup', 95, 10], ['normal', 185, 5], ['drop', 135, 8], ['normal', 185, 6]]);
+});
+
+test('import FitNotes and generic files: per-row units, one workout per day', () => {
+  const fit = ['Date,Exercise,Category,Weight,Weight Unit,Reps,Distance,Distance Unit,Time', '2026-07-14,Bench Press,Chest,80,kg,8,,,', '2026-07-14,Squat,Legs,225,lbs,5,,,', '2026-07-16,Bench Press,Chest,82.5,kg,6,,,'].join('\n');
+  const r = parseWorkouts(fit, 'kg', 'kg');
+  assert.equal(r.format, 'generic');
+  assert.equal(r.unitKnown, true);
+  assert.equal(r.workouts.length, 2);
+  assert.equal(r.workouts[0].name, 'Imported workout');
+  assert.equal(r.workouts[0].exercises[1].sets[0].weight, 102.06); // 225 lb in kg, converted per row
+});
+
+test('import: bad input gives clear errors and never crashes', () => {
+  assert.throws(() => parseWorkouts('', 'kg', 'kg'), ImportError);
+  assert.throws(() => parseWorkouts('foo,bar\n1,2', 'kg', 'kg'), /does not look like/);
+  const junk = 'Date,Workout Name,Duration,Exercise Name,Set Order,Weight,Reps\nnope,A,,Squat,1,100,5\n2026-01-01 10:00:00,A,,Squat,1,99999,5\n2026-01-01 10:00:00,A,,Squat,2,100,-3';
+  assert.throws(() => parseWorkouts(junk, 'kg', 'kg'), /No usable workouts/);
+});
+
+test('export then import round-trips, including warm-ups and tricky names', () => {
+  const csv = exportCsv([
+    { workout_name: 'Push, "heavy"', started_at: '2026-11-02T09:00:00Z', ended_at: '2026-11-02T10:05:00Z', exercise_name: 'Bench Press', set_number: 1, set_type: 'warmup', weight: 40, reps: 10, seconds: null, rpe: null },
+    { workout_name: 'Push, "heavy"', started_at: '2026-11-02T09:00:00Z', ended_at: '2026-11-02T10:05:00Z', exercise_name: 'Bench Press', set_number: 2, set_type: 'normal', weight: 82.5, reps: 5, seconds: null, rpe: 8 },
+    { workout_name: 'Push, "heavy"', started_at: '2026-11-02T09:00:00Z', ended_at: '2026-11-02T10:05:00Z', exercise_name: 'Plank', set_number: 1, set_type: 'rest_pause', weight: null, reps: null, seconds: 45, rpe: null },
+  ], 'kg');
+  assert.match(csv.split('\n')[0], /^Date,Workout Name,Duration,Exercise Name,Set Order,Weight \(kg\),Reps/);
+  const r = parseWorkouts(csv, 'kg', 'kg');
+  assert.equal(r.unitKnown, true); // the export states its unit, so nobody has to guess
+  assert.equal(r.workouts.length, 1);
+  assert.equal(r.workouts[0].name, 'Push, "heavy"');
+  assert.equal(r.workouts[0].ended_at.getTime() - r.workouts[0].started_at.getTime(), 65 * 60 * 1000);
+  assert.deepEqual(r.workouts[0].exercises[0].sets.map((s) => [s.set_type, s.weight, s.reps]), [['warmup', 40, 10], ['normal', 82.5, 5]]);
+  assert.deepEqual(r.workouts[0].exercises[1].sets, [{ set_type: 'rest_pause', weight: null, reps: null, seconds: 45 }]);
+});
+
+import { runImport, previewImport } from './import-db.ts';
+
+/** A fake database that records every statement and answers the few queries the importer relies on. */
+function fakeImportDb(opts: { existing: { id: string; name: string }[]; duplicateWorkouts?: number }) {
+  const calls: { sql: string; params: unknown[][] | unknown[] }[] = [];
+  let seenWorkoutBatch = false;
+  const db = {
+    query: async (sql: string, params: unknown[]) => {
+      calls.push({ sql, params });
+      if (sql.includes('FROM exercises')) return { rows: opts.existing };
+      if (sql.startsWith('\n      INSERT INTO exercises') || sql.includes('INSERT INTO exercises')) {
+        const names = params[1] as string[];
+        return { rows: names.map((name, i) => ({ id: `new-${i}`, name })) };
+      }
+      if (sql.includes('INSERT INTO workouts')) {
+        const ids = params[1] as string[];
+        seenWorkoutBatch = true;
+        return { rows: ids.slice(opts.duplicateWorkouts ?? 0).map((id) => ({ id })) }; // the first N "already exist"
+      }
+      return { rows: [] };
+    },
+  } as unknown as Db;
+  return { db, calls, wasUsed: () => seenWorkoutBatch };
+}
+
+test('import to database: matches known exercises, creates the rest, aligned bulk arrays', async () => {
+  const parsed = parseWorkouts(STRONG, 'kg', 'kg').workouts;
+  const f = fakeImportDb({ existing: [{ id: 'bench-id', name: 'Barbell Bench Press' }] });
+  const preview = await previewImport(f.db, 'u1', parsed);
+  assert.deepEqual([preview.matched, preview.added], [1, 2]); // bench matches by words; plank and squat are new
+  assert.deepEqual(preview.addedNames.sort(), ['Plank', 'Squat (Barbell)']);
+
+  const out = await runImport(f.db, 'u1', parsed, 'strong');
+  assert.deepEqual(out, { imported: 2, duplicates: 0, sets: 5, newExercises: 2 });
+
+  const sets = f.calls.find((c) => c.sql.includes('INSERT INTO sets'))!.params as unknown[][];
+  assert.equal(sets.length, 6);
+  assert.ok(sets.every((a) => a.length === 5)); // every column array has one entry per set
+  assert.deepEqual(sets[2], ['warmup', 'normal', 'normal', 'normal', 'normal']); // set types, in order
+  const we = f.calls.find((c) => c.sql.includes('INSERT INTO workout_exercises'))!.params as unknown[][];
+  assert.ok(we[2].includes('bench-id')); // the existing exercise was reused
+  assert.equal(we[0].length, 3); // bench + plank (Upper A) and squat (Lower)
+  const wk = f.calls.find((c) => c.sql.includes('INSERT INTO workouts'))!;
+  assert.match(wk.sql, /ON CONFLICT \(user_id, client_id\) DO NOTHING/);
+  assert.match(wk.sql, /true, t\.cid/); // imported workouts are marked backfilled
+});
+
+test('import to database: re-importing adds nothing and writes no sets', async () => {
+  const parsed = parseWorkouts(STRONG, 'kg', 'kg').workouts;
+  const f = fakeImportDb({ existing: [{ id: 'bench-id', name: 'Barbell Bench Press' }, { id: 'p', name: 'Plank' }, { id: 's', name: 'Barbell Squat' }], duplicateWorkouts: 2 });
+  const out = await runImport(f.db, 'u1', parsed, 'strong');
+  assert.deepEqual(out, { imported: 0, duplicates: 2, sets: 0, newExercises: 0 });
+  assert.equal(f.calls.some((c) => c.sql.includes('INSERT INTO sets')), false);
+  assert.equal(f.calls.some((c) => c.sql.includes('INSERT INTO exercises')), false);
+});
+
+test('import to database: ids are stable per source, start time and name', async () => {
+  const parsed = parseWorkouts(STRONG, 'kg', 'kg').workouts;
+  const cids = async (source: string) => {
+    const f = fakeImportDb({ existing: [] });
+    await runImport(f.db, 'u1', parsed, source);
+    return (f.calls.find((c) => c.sql.includes('INSERT INTO workouts'))!.params as unknown[][])[5] as string[];
+  };
+  const a = await cids('strong');
+  assert.deepEqual(a, await cids('strong')); // same file, same ids: safe to re-import
+  assert.notDeepEqual(a, await cids('hevy'));
+  assert.ok(a.every((c) => /^imp:[0-9a-f]{40}$/.test(c)));
+});
+
+import { DEFAULT_DELOAD } from '../../web/src/draft.ts';
+
+const dbl = (over: Partial<RoutineExercise> = {}): RoutineExercise => ({
+  exercise_id: 'row', exercise_name: 'Row', kind: 'weights', rest_seconds: null, progression: 'double', progression_step: 2.5, rep_min: 8,
+  sets: [
+    { set_type: 'normal', target_reps: 12, target_weight: null },
+    { set_type: 'normal', target_reps: 12, target_weight: null },
+    { set_type: 'normal', target_reps: 12, target_weight: null },
+  ],
+  ...over,
+});
+const routineOf = (ex: RoutineExercise): Routine => ({ id: 'r', name: 'Back', weekday: null, notes: null, exercises: [ex] });
+
+test('double progression: top of the range on every set raises weight and resets reps to the bottom', () => {
+  const d = draftFromRoutine(routineOf(dbl()), { row: [{ weight: 50, reps: 12 }, { weight: 50, reps: 12 }, { weight: 50, reps: 13 }] });
+  assert.deepEqual(d.exercises[0].sets.map((s) => [s.weight, s.reps]), [['52.5', '8'], ['52.5', '8'], ['52.5', '8']]);
+  assert.match(d.exercises[0].note ?? '', /top of the range.*up 2\.5.*start again at 8/);
+});
+
+test('double progression: inside the range the weight stays and the goal is shown', () => {
+  const d = draftFromRoutine(routineOf(dbl()), { row: [{ weight: 50, reps: 12 }, { weight: 50, reps: 10 }, { weight: 50, reps: 9 }] });
+  assert.deepEqual(d.exercises[0].sets.map((s) => [s.weight, s.reps]), [['50', '12'], ['50', '10'], ['50', '9']]);
+  assert.match(d.exercises[0].note ?? '', /Aim for 12 reps on every set/);
+  const first = draftFromRoutine(routineOf(dbl()), {}); // never done before: no advice yet
+  assert.equal(first.exercises[0].note, undefined);
+  assert.equal(earnedIncrease(dbl({ progression_step: 0 }), [{ weight: 50, reps: 12 }, { weight: 50, reps: 12 }, { weight: 50, reps: 12 }]), 0);
+});
+
+test('double progression without a lowest rep count behaves like add-weight', () => {
+  const d = draftFromRoutine(routineOf(dbl({ rep_min: null })), { row: [{ weight: 50, reps: 12 }, { weight: 50, reps: 12 }, { weight: 50, reps: 12 }] });
+  assert.deepEqual(d.exercises[0].sets.map((s) => [s.weight, s.reps]), [['52.5', '12'], ['52.5', '12'], ['52.5', '12']]);
+});
+
+test('deload: lighter, one working set fewer, warm-ups kept, no progression, flagged for the server', () => {
+  const ex = prog(); // warm-up + 2 working sets, linear progression
+  const normal = draftFromRoutine(routineOf(ex), { sq: [{ weight: 100, reps: 5 }, { weight: 100, reps: 5 }] });
+  assert.deepEqual(normal.exercises[0].sets.map((s) => s.weight), ['40', '102.5', '102.5']);
+  const d = draftFromRoutine(routineOf(ex), { sq: [{ weight: 100, reps: 5 }, { weight: 100, reps: 5 }] }, { ...DEFAULT_DELOAD, increment: 2.5 });
+  assert.deepEqual(d.exercises[0].sets.map((s) => [s.set_type, s.weight]), [['warmup', '40'], ['normal', '90']]); // 10% lighter, no +2.5
+  assert.equal(d.deload, true);
+  assert.match(d.exercises[0].note ?? '', /Deload: 10% lighter and one set fewer/);
+  assert.equal(toPayload(d).deload, true);
+  assert.equal(toPayload(normal).deload, false);
+});
+
+test('deload: rounds to loadable weights and never removes the only working set', () => {
+  const single = dbl({ sets: [{ set_type: 'normal', target_reps: 12, target_weight: null }] });
+  const d = draftFromRoutine(routineOf(single), { row: [{ weight: 62.5, reps: 10 }] }, { factor: 0.9, increment: 2.5 });
+  assert.equal(d.exercises[0].sets.length, 1);
+  assert.equal(d.exercises[0].sets[0].weight, '57.5'); // 56.25 rounded to the nearest 2.5
+  const lb = draftFromRoutine(routineOf(single), { row: [{ weight: 135, reps: 10 }] }, { factor: 0.9, increment: 5 });
+  assert.equal(lb.exercises[0].sets[0].weight, '120'); // 121.5 rounded to the nearest 5
+});
+
+import { cleanGymName, cleanLocation, canStopBeingTrainer, ProfileError } from './profile.ts';
+
+test('profile: gym and location are trimmed, tidied and bounded', () => {
+  assert.equal(cleanGymName('  Iron   Temple\n Gym '), 'Iron Temple Gym');
+  assert.equal(cleanLocation('Addis Ababa'), 'Addis Ababa');
+  assert.equal(cleanLocation('አዲስ አበባ'), 'አዲስ አበባ'); // non-Latin names are fine
+  assert.equal(cleanGymName('Gym\u0000\u0007 One'), 'Gym One'); // control characters become spaces
+  assert.equal(cleanGymName('A'.repeat(80)).length, 80);
+});
+
+test('profile: refuses empty, tiny, huge and meaningless values with a clear message', () => {
+  assert.throws(() => cleanGymName(''), (e: unknown) => e instanceof ProfileError && e.message === 'Gym name must be at least 2 characters.');
+  assert.throws(() => cleanLocation(' a '), /at least 2/);
+  assert.throws(() => cleanGymName('A'.repeat(81)), /80 characters or fewer/);
+  assert.throws(() => cleanLocation('--'), /letters or numbers/);
+  assert.throws(() => cleanLocation(undefined), /Location is required/);
+  assert.throws(() => cleanGymName(42), /Gym name is required/);
+});
+
+test('profile: a trainer with active clients cannot switch back to member', () => {
+  assert.equal(canStopBeingTrainer(0), true);
+  assert.equal(canStopBeingTrainer(1), false);
+});
+
+import { weekDays, greeting, initials, placeLine } from '../../web/src/home.ts';
+
+test('week strip: Monday to Sunday, marks trained days and today', () => {
+  const thu = new Date(2026, 11, 3, 15, 0); // Thursday 3 December 2026, local time
+  const days = weekDays(thu, [new Date(2026, 10, 30, 9, 0).toISOString(), new Date(2026, 11, 2, 18, 0).toISOString(), new Date(2026, 11, 2, 19, 0).toISOString()], 'en');
+  assert.deepEqual(days.map((d) => d.key), ['2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06']);
+  assert.deepEqual(days.map((d) => d.label), ['M', 'T', 'W', 'T', 'F', 'S', 'S']);
+  assert.deepEqual(days.map((d) => d.done), [true, false, true, false, false, false, false]); // two workouts on one day count once
+  assert.deepEqual(days.map((d) => d.today), [false, false, false, true, false, false, false]);
+  assert.equal(weekDays(new Date(2026, 11, 6), [], 'en')[0].key, '2026-11-30'); // Sunday still belongs to the week that began Monday
+  assert.equal(weekDays(new Date(2026, 11, 7), [], 'en')[0].key, '2026-12-07'); // and Monday starts a new one
+});
+
+test('home helpers: greeting, initials and the place line', () => {
+  assert.equal(greeting(new Date(2026, 0, 1, 7)), 'Good morning');
+  assert.equal(greeting(new Date(2026, 0, 1, 12)), 'Good afternoon');
+  assert.equal(greeting(new Date(2026, 0, 1, 20)), 'Good evening');
+  assert.equal(initials('Anna Lee'), 'AL');
+  assert.equal(initials('dawit'), 'D');
+  assert.equal(initials('አበበ በቀለ'), 'አበ');
+  assert.equal(initials('   '), '?');
+  assert.equal(placeLine('Iron Temple Gym', 'Addis Ababa'), 'Iron Temple Gym, Addis Ababa');
+  assert.equal(placeLine(null, 'Addis Ababa'), 'Addis Ababa');
+  assert.equal(placeLine(undefined, null), '');
+});

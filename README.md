@@ -96,33 +96,58 @@ api/_server/            compiled server (commit this)
 render.yaml, vercel.json  host settings
 ```
 
+## Design
+
+The look comes from the gym itself: the palette is competition weight plates (blue is the one accent, yellow marks
+records), headings and numbers use Barlow Condensed and text uses Barlow (loaded from Google Fonts, with system fonts as
+a fallback), and each set's tick is a plate that fills in when done. Light or dark follows Telegram. Colours and
+spacing are tokens at the top of `web/src/styles.css`.
+
 ## What the app does today
+
+**First run**
+- New users are asked whether they are here to train or are a trainer, then for their gym name, location and
+  weight unit. Nothing else is shown until that is done, so every trainer and client has a gym and location next to
+  their name. People who were already using the app are asked once, the next time they open it.
+- Anyone can become a trainer later in Settings. A trainer with active clients cannot switch back until those
+  coaching links are ended. Only trainers can send invites; anyone can accept one.
 
 **Trainee**
 - Train tab: today's routine is one tap away, prefilled with what you lifted last time. Warm-up sets (tap the set number)
   never count toward records. A rest timer starts when you finish a working set. Finished workouts are saved on the
   device first, so a dropped connection never loses one, and a summary shows any new personal records.
 - Plan tab: build routines with sets, target reps/weight, rest time and a weekday; edit, reorder and delete them.
-  Tick "Add weight when all reps are hit" on an exercise (with a step such as 2.5) and the next session's weight is
-  prefilled one step higher once you reached every target rep on every working set. Miss one and you repeat the weight.
+  Pick a progression per exercise. "Add weight when all reps are hit" prefills the next session one step heavier once
+  you reached every target rep on every working set (miss one and you repeat the weight). "Rep range" works inside a
+  range such as 8 to 12: the weight stays until you hit the top on every set, then goes up and the reps start again at
+  the bottom.
+- Deload: tick "Deload session" before starting a routine for a session 10% lighter with one working set fewer. It is
+  tagged in your history, and your next normal session carries on from your last normal one, so a deload never resets
+  your progress.
   Routines assigned by a trainer show up here too.
 - Progress tab: weekly activity, 30-day totals, personal records, a strength chart per lift (estimated 1RM, or reps for
-  bodyweight moves), workout history, and a body-weight trend.
+  bodyweight moves), workout history, and a body-weight trend and a photo timeline.
 - While logging a weighted set, tapping the weight shows which plates go on each side of the bar
   (for example "Per side: 25 + 5 + 1.25"), or the closest weight your plates can make.
 - Settings tab: kg or lb, bar weight and the plates your gym has (saved on the device).
-- Coach tab: choose exactly what each trainer can see (workouts, body weight, photos) and end the link at any time.
+- Import from Strong, Hevy or FitNotes (CSV): you see what was found and confirm before anything is saved. Exercises
+  that match by name are reused, the rest are added as your own. Importing the same file twice adds nothing, and imported
+  workouts count towards history and charts but never as new records. Export gives you every set as a CSV.
+- Progress photos: add a photo (resized on your phone, stored in your database) and browse a dated grid. Photos are
+  private unless you switch on "Progress photos" for a trainer in the Coach tab. Limit: 150 photos each.
+- Settings tab: your profile, trainer mode, and exactly what each trainer can see (workouts, body weight, photos),
+  which you can change or end at any time.
 
 **Trainer**
-- Invite clients with a link and see who trained this week. Opening a client shows the same Overview, Lifts, History and
+- Invite clients with a link (Clients tab) and see who trained this week. Opening a client shows the same Overview, Lifts, History and
   Body screens the trainee sees (read-only), limited to what that client has chosen to share. You can comment on any workout.
 - Assign any of your routines to a client; it is copied to them, so later edits never rewrite their history.
 - The bot messages you when a client finishes a workout or sets a record.
 
 ## Next up
 
-1. Progress photos
-2. Rep-range (double) progression, deload weeks and multi-week programs
+1. Side-by-side photo comparison
+2. Multi-week programs (a plan that changes week by week)
 3. Multiple gym profiles (different bars and plates per gym)
-4. Imports from Strong/Hevy/FitNotes, CSV export
+4. Apple Health body-weight import
 5. Trainer notes per client, supersets, exercise media

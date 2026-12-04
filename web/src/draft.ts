@@ -12,6 +12,7 @@ export interface Draft {
   name: string;
   started_at: string;
   routine_id: string | null;
+  deload?: boolean;
   exercises: DraftExercise[];
 }
 
@@ -23,6 +24,7 @@ export interface RoutineExercise {
   exercise_id: string; exercise_name: string; kind: string; rest_seconds: number | null; sets: PlannedSet[];
   progression?: string | null;
   progression_step?: number | null;
+  rep_min?: number | null; // bottom of the rep range for double progression (the set targets are the top)
 }
 export interface Routine {
   id: string; name: string; weekday: number | null; notes: string | null;
@@ -52,13 +54,14 @@ export function setsFromLast(last: LastSet[] | undefined): DraftSet[] {
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /**
- * "Add weight when all reps are hit". Returns the amount to add, or 0 when the rule does not apply
- * or was not earned: every planned working set needs a target rep count, last session needs at least
- * as many working sets, and each one must have reached its target at a real (non-zero) weight.
+ * "Add weight when all reps are hit" (linear) and rep-range progression (double). Returns the amount to add,
+ * or 0 when the rule does not apply or was not earned: every planned working set needs a target rep count
+ * (the top of the range), last session needs at least as many working sets, and each one must have reached
+ * its target at a real (non-zero) weight.
  */
 export function earnedIncrease(ex: RoutineExercise, lastSets: LastSet[]): number {
   const step = ex.progression_step ?? 0;
-  if (ex.progression !== 'linear' || !(step > 0)) return 0;
+  if ((ex.progression !== 'linear' && ex.progression !== 'double') || !(step > 0)) return 0;
   const working = ex.sets.filter((s) => s.set_type !== 'warmup');
   if (working.length === 0 || lastSets.length < working.length) return 0;
   const earned = working.every((p, k) => {
@@ -68,33 +71,66 @@ export function earnedIncrease(ex: RoutineExercise, lastSets: LastSet[]): number
   return earned ? step : 0;
 }
 
+/** The highest rep target among working sets, shown as the goal in a rep range. */
+const topReps = (ex: RoutineExercise) => Math.max(0, ...ex.sets.filter((s) => s.set_type !== 'warmup').map((s) => s.target_reps ?? 0));
+
+const roundTo = (value: number, increment: number) => (increment > 0 ? round2(Math.round(value / increment) * increment) : round2(value));
+
+export interface DeloadOptions {
+  /** Share of the normal weight to use, for example 0.9 for ten percent lighter. */
+  factor: number;
+  /** Weights are rounded to this step so they can be loaded with real plates. */
+  increment: number;
+}
+export const DEFAULT_DELOAD = { factor: 0.9 };
+
 /**
  * Builds a ready-to-log workout from a routine. Working sets are prefilled from the last session
  * (matched by working-set position, so warm-ups never shift the numbers), falling back to the routine's targets.
+ * A deload session is lighter and has one working set fewer per exercise, and never applies progression.
  */
-export function draftFromRoutine(routine: Routine, last: LastMap): Draft {
+export function draftFromRoutine(routine: Routine, last: LastMap, deload?: DeloadOptions): Draft {
   const draft = emptyDraft(routine.name, routine.id);
+  if (deload) draft.deload = true;
   for (const ex of routine.exercises) {
     const lastSets = last[ex.exercise_id] ?? [];
-    const planned: PlannedSet[] =
+    let planned: PlannedSet[] =
       ex.sets.length > 0
         ? ex.sets
         : Array.from({ length: Math.max(lastSets.length, 3) }, () => ({ set_type: 'normal' as const, target_reps: null, target_weight: null }));
+
+    let note: string | undefined;
     let working = 0;
-    const bump = earnedIncrease(ex, lastSets);
+    const bump = deload ? 0 : earnedIncrease(ex, lastSets);
+    const range = ex.progression === 'double' && ex.rep_min != null && ex.rep_min > 0;
+
+    if (deload) {
+      const idx = planned.map((p, i) => (p.set_type === 'warmup' ? -1 : i)).filter((i) => i >= 0);
+      if (idx.length > 1) planned = planned.filter((_, i) => i !== idx[idx.length - 1]);
+      note = `Deload: ${Math.round((1 - deload.factor) * 100)}% lighter and one set fewer. Your next normal session carries on from your last normal one.`;
+    } else if (bump > 0) {
+      note = range
+        ? `You hit the top of the range last time, so the weight is up ${bump} and the reps start again at ${ex.rep_min}.`
+        : `You hit every rep last time, so the weight is up ${bump}.`;
+    } else if (range && lastSets.length > 0) {
+      note = `Aim for ${topReps(ex)} reps on every set. Then the weight goes up.`;
+    }
+
     draft.exercises.push({
       exercise_id: ex.exercise_id,
       name: ex.exercise_name,
       kind: ex.kind,
       rest_seconds: ex.rest_seconds,
-      note: bump > 0 ? `You hit every rep last time, so the weight is up ${bump}.` : undefined,
+      note,
       sets: planned.map((p) => {
         const l = p.set_type === 'warmup' ? undefined : lastSets[working++];
-        const lastWeight = l?.weight != null && bump > 0 ? round2(l.weight + bump) : l?.weight;
+        let weight = l?.weight != null && bump > 0 ? round2(l.weight + bump) : l?.weight;
+        if (deload && p.set_type !== 'warmup' && weight != null) weight = roundTo(weight * deload.factor, deload.increment);
+        const reps = bump > 0 && range ? ex.rep_min : l?.reps;
         return newSet({
           set_type: p.set_type,
-          weight: text(lastWeight ?? p.target_weight),
-          reps: text(l?.reps ?? p.target_reps),
+          weight: text(weight ?? p.target_weight),
+          reps: text(reps ?? p.target_reps),
           prev: l ? fmtLast(l) : undefined,
         });
       }),
@@ -134,6 +170,7 @@ export function toPayload(d: Draft, endedAt = new Date()) {
   return {
     client_id: d.client_id,
     routine_id: d.routine_id,
+    deload: d.deload === true,
     name: d.name.trim() || 'Workout',
     started_at: d.started_at,
     ended_at: endedAt.toISOString(),

@@ -2,35 +2,47 @@ import { useState } from 'react';
 import { api } from './api';
 import { STANDARD_PLATES, type Unit } from './plates';
 import { loadPlates, savePlates, type PlateSetup } from './store';
+import { DataTools } from './DataTools';
+import { Trainers } from './Trainers';
+import { Avatar, PageHead } from './ui';
+import type { Me, User } from './types';
 
-export function Settings({ unit, onUnit }: { unit: Unit; onUnit: (u: Unit) => void }) {
+export function Settings({ me, onUser }: { me: Me; onUser: (u: User) => void }) {
+  const user = me.user;
+  const unit = user.unit;
+  const [editing, setEditing] = useState(false);
+  const [gym, setGym] = useState(user.gym_name ?? '');
+  const [location, setLocation] = useState(user.location ?? '');
   const [setup, setSetup] = useState<PlateSetup>(() => loadPlates(unit));
   const [bar, setBar] = useState(String(setup.bar));
   const [err, setErr] = useState('');
-  const [saved, setSaved] = useState(false);
+  const [saved, setSaved] = useState('');
+  const [busy, setBusy] = useState(false);
 
+  const flash = (text: string) => { setSaved(text); setTimeout(() => setSaved(''), 2000); };
+  const patch = async (body: Record<string, unknown>) => {
+    setErr(''); setBusy(true);
+    try { const u = await api<User>('/me', { method: 'PATCH', body }); onUser(u); return u; }
+    catch (e) { setErr((e as Error).message); return null; }
+    finally { setBusy(false); }
+  };
+
+  async function saveProfile() {
+    if (await patch({ gym_name: gym, location })) { setEditing(false); flash('Details saved'); }
+  }
   async function changeUnit(next: Unit) {
     if (next === unit) return;
-    const ok = confirm(
-      `Switch to ${next}? This changes labels only. Weights you already logged keep their numbers, ` +
-      `so only switch if you will log in ${next} from now on.`,
-    );
+    const ok = confirm(`Switch to ${next}? This changes labels only. Weights you already logged keep their numbers, so only switch if you will log in ${next} from now on.`);
     if (!ok) return;
-    try {
-      await api('/me', { method: 'PATCH', body: { unit: next } });
-      const fresh = loadPlates(next);
-      setSetup(fresh); setBar(String(fresh.bar));
-      onUnit(next);
-    } catch (e) { setErr((e as Error).message); }
+    if (await patch({ unit: next })) { const fresh = loadPlates(next); setSetup(fresh); setBar(String(fresh.bar)); }
+  }
+  async function setTrainer(on: boolean) {
+    if (await patch({ is_trainer: on })) flash(on ? 'Trainer account is on' : 'Switched back to member');
   }
 
-  function persist(next: PlateSetup) {
-    setSetup(next); savePlates(unit, next); setSaved(true); setTimeout(() => setSaved(false), 1500);
-  }
-
+  function persist(next: PlateSetup) { setSetup(next); savePlates(unit, next); flash('Saved'); }
   const togglePlate = (p: number) =>
     persist({ ...setup, plates: setup.plates.includes(p) ? setup.plates.filter((x) => x !== p) : [...setup.plates, p].sort((a, b) => b - a) });
-
   function saveBar() {
     const v = Number(bar.replace(',', '.'));
     if (!Number.isFinite(v) || v <= 0 || v > 100) { setErr('Enter the bar weight, for example 20.'); return; }
@@ -39,30 +51,76 @@ export function Settings({ unit, onUnit }: { unit: Unit; onUnit: (u: Unit) => vo
 
   return (
     <section>
-      <h2>Settings</h2>
-      {err && <p className="notice">{err}</p>}
+      <PageHead title="Settings" />
+      {err && <p className="notice" role="alert">{err}</p>}
+      {saved && <p className="notice" role="status">{saved}</p>}
 
-      <h3>Units</h3>
+      <div className="card">
+        <div className="profile">
+          <Avatar name={user.first_name} large />
+          <div>
+            <h2>{user.first_name}</h2>
+            <span className="tag">{user.is_trainer ? 'Trainer' : 'Member'}</span>
+          </div>
+        </div>
+        {!editing ? (
+          <>
+            <p style={{ marginTop: 14 }}><strong>{user.gym_name}</strong></p>
+            <p className="muted">{user.location}</p>
+            <button className="ghost" onClick={() => { setGym(user.gym_name ?? ''); setLocation(user.location ?? ''); setEditing(true); }}>Edit gym and location</button>
+          </>
+        ) : (
+          <>
+            <label className="field"><span>Gym name</span><input value={gym} maxLength={80} onChange={(e) => setGym(e.target.value)} /></label>
+            <label className="field"><span>Location</span><input value={location} maxLength={80} onChange={(e) => setLocation(e.target.value)} /></label>
+            <button className="primary" disabled={busy || gym.trim().length < 2 || location.trim().length < 2} onClick={saveProfile}>Save changes</button>
+            <button className="ghost" onClick={() => setEditing(false)}>Cancel</button>
+          </>
+        )}
+      </div>
+
+      {user.is_trainer ? (
+        <div className="card">
+          <h3>Trainer account</h3>
+          <p>{me.clients === 0 ? 'You have no clients yet. Invite them from the Clients tab.' : `You coach ${me.clients} ${me.clients === 1 ? 'person' : 'people'}.`}</p>
+          {me.clients > 0 && <p className="muted">To switch back to a member account, end your coaching links with your clients first.</p>}
+          <button className="ghost danger" disabled={busy || me.clients > 0} onClick={() => setTrainer(false)}>Switch back to member</button>
+        </div>
+      ) : (
+        <div className="card">
+          <h3>Become a trainer</h3>
+          <p className="muted">Invite clients, assign them routines and follow their progress. Your own training stays exactly as it is.</p>
+          <button className="primary" disabled={busy} onClick={() => setTrainer(true)}>Become a trainer</button>
+        </div>
+      )}
+
+      <Trainers />
+
+      <h2>Training</h2>
+      <p className="muted">Weight unit</p>
       <div className="segmented" role="group" aria-label="Weight unit">
         {(['kg', 'lb'] as Unit[]).map((u) => (
           <button key={u} aria-pressed={unit === u} className="seg" onClick={() => changeUnit(u)}>{u}</button>
         ))}
       </div>
+      <div className="card">
+        <h3>Barbell and plates</h3>
+        <p className="muted">Used for the per-side hint while you log. Saved on this device.</p>
+        <div className="row">
+          <label className="grow" htmlFor="bar-weight"><strong>Bar weight ({unit})</strong></label>
+          <input id="bar-weight" inputMode="decimal" className="narrow" value={bar} onChange={(e) => setBar(e.target.value)} onBlur={saveBar} />
+        </div>
+        <p className="muted" style={{ marginTop: 14 }}>Plates your gym has</p>
+        <div className="chips wrap" role="group" aria-label="Available plates">
+          {STANDARD_PLATES[unit].map((p) => (
+            <button key={p} className="chip" aria-pressed={setup.plates.includes(p)} onClick={() => togglePlate(p)}>{p}</button>
+          ))}
+        </div>
+        {setup.plates.length === 0 && <p className="notice">No plates selected, so the per-side hint will show only the bar.</p>}
+      </div>
 
-      <h3>Barbell and plates</h3>
-      <p className="muted">Used for the "per side" hint while you log. Saved on this device.</p>
-      <div className="row">
-        <label className="inline grow">Bar weight ({unit})</label>
-        <input inputMode="decimal" className="narrow" value={bar} aria-label={`Bar weight in ${unit}`} onChange={(e) => setBar(e.target.value)} onBlur={saveBar} />
-      </div>
-      <p className="muted">Plates your gym has</p>
-      <div className="chips wrap" role="group" aria-label="Available plates">
-        {STANDARD_PLATES[unit].map((p) => (
-          <button key={p} className="chip" aria-pressed={setup.plates.includes(p)} onClick={() => togglePlate(p)}>{p}</button>
-        ))}
-      </div>
-      {setup.plates.length === 0 && <p className="notice">No plates selected, so the per-side hint will show only the bar.</p>}
-      {saved && <p className="muted" role="status">Saved</p>}
+      <h2>Your data</h2>
+      <DataTools unit={unit} />
     </section>
   );
 }

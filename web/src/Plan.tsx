@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react';
 import { api } from './api';
 import { Picker, type Exercise } from './Picker';
+import { Empty, PageHead } from './ui';
 import type { Routine, SetType } from './draft';
 
 const DAYS: [number, string][] = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [0, 'Sun']];
 const dayName = (d: number | null) => DAYS.find(([v]) => v === d)?.[1];
 
 interface EdSet { set_type: SetType; reps: string; weight: string }
-interface EdExercise { exercise_id: string; name: string; kind: string; rest: string; progress: boolean; step: string; sets: EdSet[] }
+type Prog = 'none' | 'linear' | 'double';
+interface EdExercise { exercise_id: string; name: string; kind: string; rest: string; prog: Prog; step: string; repMin: string; sets: EdSet[] }
 interface Editing { id: string | null; name: string; weekday: number | null; exercises: EdExercise[] }
 
 const num = (v: string) => (v.trim() === '' || Number.isNaN(Number(v)) ? null : Number(v));
@@ -17,7 +19,8 @@ function fromRoutine(r: Routine): Editing {
     id: r.id, name: r.name, weekday: r.weekday,
     exercises: r.exercises.map((e) => ({
       exercise_id: e.exercise_id, name: e.exercise_name, kind: e.kind, rest: e.rest_seconds == null ? '' : String(e.rest_seconds),
-      progress: e.progression === 'linear', step: e.progression_step == null ? '2.5' : String(e.progression_step),
+      prog: e.progression === 'linear' || e.progression === 'double' ? e.progression : 'none', step: e.progression_step == null ? '2.5' : String(e.progression_step),
+      repMin: e.rep_min == null ? '' : String(e.rep_min),
       sets: e.sets.map((s) => ({ set_type: s.set_type, reps: s.target_reps == null ? '' : String(s.target_reps), weight: s.target_weight == null ? '' : String(s.target_weight) })),
     })),
   };
@@ -33,14 +36,22 @@ export function Editor({ initial, onClose }: { initial: Editing; onClose: (saved
   async function save() {
     if (!ed.name.trim()) { setErr('Give the routine a name.'); return; }
     if (ed.exercises.length === 0) { setErr('Add at least one exercise.'); return; }
+    for (const e of ed.exercises) {
+      if (e.prog !== 'double') continue;
+      const low = num(e.repMin);
+      const top = Math.max(0, ...e.sets.filter((s) => s.set_type !== 'warmup').map((s) => num(s.reps) ?? 0));
+      if (low == null || low < 1) { setErr(`${e.name}: enter the lowest reps for the rep range.`); return; }
+      if (top <= low) { setErr(`${e.name}: the reps in each set are the top of the range, so they must be higher than ${low}.`); return; }
+    }
     const body = {
       name: ed.name.trim(),
       weekday: ed.weekday,
       exercises: ed.exercises.map((e) => ({
         exercise_id: e.exercise_id,
         rest_seconds: num(e.rest),
-        progression: e.progress ? ('linear' as const) : null,
-        progression_step: e.progress ? num(e.step) ?? 2.5 : null,
+        progression: e.prog === 'none' ? null : e.prog,
+        progression_step: e.prog === 'none' ? null : num(e.step) ?? 2.5,
+        rep_min: e.prog === 'double' ? num(e.repMin) : null,
         sets: e.sets.map((s) => ({ set_type: s.set_type, target_reps: num(s.reps), target_weight: num(s.weight) })),
       })),
     };
@@ -54,7 +65,7 @@ export function Editor({ initial, onClose }: { initial: Editing; onClose: (saved
 
   const add = (e: Exercise) => {
     setPicking(false);
-    update((d) => { d.exercises.push({ exercise_id: e.id, name: e.name, kind: e.kind, rest: '', progress: false, step: '2.5', sets: [1, 2, 3].map(() => ({ set_type: 'normal' as const, reps: '', weight: '' })) }); });
+    update((d) => { d.exercises.push({ exercise_id: e.id, name: e.name, kind: e.kind, rest: '', prog: 'none', step: '2.5', repMin: '', sets: [1, 2, 3].map(() => ({ set_type: 'normal' as const, reps: '', weight: '' })) }); });
   };
   const move = (i: number, by: number) => update((d) => { const [x] = d.exercises.splice(i, 1); d.exercises.splice(i + by, 0, x); });
 
@@ -88,15 +99,24 @@ export function Editor({ initial, onClose }: { initial: Editing; onClose: (saved
             <label className="inline">Rest <input inputMode="numeric" className="narrow" placeholder="90" value={ex.rest} aria-label="Rest seconds" onChange={(e) => update((d) => { d.exercises[i].rest = e.target.value; })} /> s</label>
           </div>
           {ex.kind === 'weights' && (
-            <div className="row">
-              <label className="inline grow">
-                <input type="checkbox" className="check-box" checked={ex.progress} onChange={(e) => update((d) => { d.exercises[i].progress = e.target.checked; })} />
-                Add weight when all reps are hit
-              </label>
-              {ex.progress && (
-                <label className="inline">+<input inputMode="decimal" className="narrow" value={ex.step} aria-label="Weight to add" onChange={(e) => update((d) => { d.exercises[i].step = e.target.value; })} /></label>
+            <>
+              <div className="row">
+                <select value={ex.prog} aria-label="Automatic progression" onChange={(e) => update((d) => { d.exercises[i].prog = e.target.value as Prog; })}>
+                  <option value="none">No automatic progression</option>
+                  <option value="linear">Add weight when all reps are hit</option>
+                  <option value="double">Rep range: add weight at the top</option>
+                </select>
+              </div>
+              {ex.prog !== 'none' && (
+                <div className="row">
+                  <label className="inline">Add <input inputMode="decimal" className="narrow" value={ex.step} aria-label="Weight to add" onChange={(e) => update((d) => { d.exercises[i].step = e.target.value; })} /></label>
+                  {ex.prog === 'double' && (
+                    <label className="inline">From <input inputMode="numeric" className="narrow" value={ex.repMin} aria-label="Lowest reps in the range" onChange={(e) => update((d) => { d.exercises[i].repMin = e.target.value; })} /> reps</label>
+                  )}
+                </div>
               )}
-            </div>
+              {ex.prog === 'double' && <p className="muted">Type the top of the range as the reps for each set (for example 12). When you reach it on every set, the weight goes up and the reps start again at the lowest number.</p>}
+            </>
           )}
           <div className="row">
             <button className="ghost" disabled={i === 0} onClick={() => move(i, -1)} aria-label="Move up">Up</button>
@@ -130,14 +150,16 @@ export function Plan() {
   if (editing) return <Editor initial={editing} onClose={(saved) => { setEditing(null); if (saved) void load(); }} />;
   return (
     <section>
-      <h2>Your routines</h2>
-      {err && <p className="notice">{err}</p>}
-      {routines && routines.length === 0 && <p className="muted">No routines yet. Build one and it appears on the Train tab, prefilled from your last session.</p>}
+      <PageHead title="Plan" sub="Routines you train with" />
+      {err && <p className="notice" role="alert">{err}</p>}
+      {routines && routines.length === 0 && (
+        <Empty icon="plan" title="No routines yet">Build one and it appears on the Train tab, prefilled from your last session.</Empty>
+      )}
       {routines?.map((r) => (
         <div className="card" key={r.id}>
           <h3>{r.name} {r.weekday != null && <span className="tag">{dayName(r.weekday)}</span>}</h3>
           {r.assigned_by_name && <p className="muted">Assigned by {r.assigned_by_name}</p>}
-          <p className="muted">{r.exercises.map((e) => e.exercise_name).join(' · ') || 'No exercises'}</p>
+          <p className="muted">{r.exercises.map((e) => e.exercise_name).join(', ') || 'No exercises'}</p>
           <div className="row">
             <button className="ghost" onClick={() => setEditing(fromRoutine(r))}>Edit</button>
             <button className="ghost danger" onClick={() => remove(r)}>Delete</button>

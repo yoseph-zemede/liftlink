@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react';
 import { api } from './api';
 import { BarChart, LineChart, type Point } from './Charts';
 import { WorkoutList } from './History';
+import { PhotosPanel } from './Photos';
+import { Empty, PageHead } from './ui';
 import { kgToUnit, unitToKg, type Unit } from './plates';
 
-type Panel = 'overview' | 'lifts' | 'history' | 'body';
-const PANELS: [Panel, string][] = [['overview', 'Overview'], ['lifts', 'Lifts'], ['history', 'History'], ['body', 'Body']];
+type Panel = 'overview' | 'lifts' | 'history' | 'body' | 'photos';
+const PANELS: [Panel, string][] = [['overview', 'Overview'], ['lifts', 'Lifts'], ['history', 'History'], ['body', 'Body'], ['photos', 'Photos']];
 
 const shortDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 /** Where the data comes from: your own (base ''), or a client's (base '/coach/clients/<id>', read-only). */
@@ -26,7 +28,9 @@ function Overview({ unit, base, who }: { unit: string } & Scope) {
   }, [base]);
   if (err) return <p className="notice">{err}</p>;
   if (!stats) return <p className="muted">Loading…</p>;
-  if (stats.total_workouts === 0) return <p className="muted pad">{who ? `${who} has not logged a workout yet.` : 'Finish your first workout and your stats appear here.'}</p>;
+  if (stats.total_workouts === 0) {
+    return <Empty icon="progress" title={who ? `${who} has not trained yet` : 'Nothing to show yet'}>{who ? 'Their numbers appear here once they log a workout.' : 'Finish your first workout and your numbers appear here.'}</Empty>;
+  }
 
   const weeks: Point[] = stats.weeks.map((w) => {
     const d = new Date(`${w.week}T00:00:00`);
@@ -48,7 +52,10 @@ function Overview({ unit, base, who }: { unit: string } & Scope) {
           <h3>Personal records</h3>
           <ul className="list">
             {recent.map((r, i) => (
-              <li className="rec" key={i}><strong>{r.name}</strong><span className="muted">{KIND_LABEL[r.kind] ?? r.kind}</span><span>{r.value}{r.kind === 'reps' ? '' : ` ${unit}`}</span></li>
+              <li className="rec" key={i}>
+                <span className="grow"><strong>{r.name}</strong><span className="muted">{KIND_LABEL[r.kind] ?? r.kind}</span></span>
+                <b>{r.value}{r.kind === 'reps' ? '' : ` ${unit}`}</b>
+              </li>
             ))}
           </ul>
         </>
@@ -91,11 +98,11 @@ function Lifts({ unit, base, who }: { unit: string } & Scope) {
   }
   if (!lifts) return <p className="muted">Loading…</p>;
   if (err) return <p className="notice">{err}</p>;
-  if (lifts.length === 0) return <p className="muted pad">{who ? `${who} has not logged any lifts yet.` : 'Log a workout with weights and your lifts show up here.'}</p>;
+  if (lifts.length === 0) return <Empty icon="progress" title="No lifts yet">{who ? `${who} has not logged any lifts.` : 'Log a workout with weights and each lift gets its own chart here.'}</Empty>;
   return (
     <ul className="list">
       {lifts.map((l) => (
-        <li key={l.id}><button className="item" onClick={() => setOpen(l)}><strong>{l.name}</strong><span className="muted">{l.sessions} session{l.sessions > 1 ? 's' : ''}</span></button></li>
+        <li key={l.id}><button className="item" onClick={() => setOpen(l)}><span className="grow"><strong>{l.name}</strong><span className="muted">{l.sessions} {l.sessions > 1 ? 'sessions' : 'session'}</span></span></button></li>
       ))}
     </ul>
   );
@@ -140,7 +147,7 @@ function Body({ base, who, unit }: Scope & { unit: Unit }) {
         </>
       )}
       {entries && entries.length === 0 && !err && (
-        <p className="muted pad">{who ? `${who} has not logged their weight yet.` : 'Log your weight to see the trend. Trainers only see this if you allow it in the Coach tab.'}</p>
+        <p className="muted pad">{who ? `${who} has not logged their weight yet.` : 'Log your weight to see the trend. A trainer only sees it if you allow that in Settings.'}</p>
       )}
     </>
   );
@@ -150,6 +157,7 @@ export function Progress({ unit, base = '', who }: { unit: string } & Partial<Sc
   const [panel, setPanel] = useState<Panel>('overview');
   return (
     <section>
+      {!who && <PageHead title="Progress" />}
       <div className="segmented" role="tablist" aria-label="Progress sections">
         {PANELS.map(([key, label]) => (
           <button key={key} role="tab" aria-selected={panel === key} onClick={() => setPanel(key)}>{label}</button>
@@ -159,6 +167,7 @@ export function Progress({ unit, base = '', who }: { unit: string } & Partial<Sc
       {panel === 'lifts' && <Lifts unit={unit} base={base} who={who} />}
       {panel === 'history' && <WorkoutList path={`${base}/workouts`} empty={who ? `${who} has no workouts to show yet.` : 'No workouts yet. Finish one and it shows up here.'} />}
       {panel === 'body' && <Body base={base} who={who} unit={unit as Unit} />}
+      {panel === 'photos' && <PhotosPanel base={base} who={who} />}
     </section>
   );
 }

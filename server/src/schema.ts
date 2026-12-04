@@ -151,4 +151,28 @@ CREATE TABLE IF NOT EXISTS comments (
   created_at  timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS comments_workout_idx ON comments (workout_id, created_at);
+
+-- Progress photos live in the database (small, resized JPEGs) because free hosts have no persistent disk.
+CREATE TABLE IF NOT EXISTS progress_photos (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id     uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  taken_on    date NOT NULL,
+  note        text CHECK (note IS NULL OR length(note) <= 200),
+  image       bytea NOT NULL,
+  thumb       bytea NOT NULL,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS progress_photos_user_idx ON progress_photos (user_id, taken_on DESC);
+
+-- Rep-range progression and deload sessions.
+ALTER TABLE routine_exercises ADD COLUMN IF NOT EXISTS rep_min smallint;
+ALTER TABLE workouts ADD COLUMN IF NOT EXISTS deload boolean NOT NULL DEFAULT false;
+
+-- Who a person is: member or trainer, and where they train. Everyone signs up through onboarding.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS is_trainer boolean NOT NULL DEFAULT false;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS gym_name text;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS location text;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS onboarded_at timestamptz;
+-- Anyone who already coaches people is a trainer, so earlier invites keep working.
+UPDATE users SET is_trainer = true WHERE NOT is_trainer AND id IN (SELECT trainer_id FROM coach_links);
 `;

@@ -1,0 +1,58 @@
+import { useEffect, useState } from 'react';
+import { api } from './api';
+import { Avatar } from './ui';
+import { placeLine } from './home';
+
+interface Trainer {
+  link_id: string; first_name: string; gym_name: string | null; location: string | null;
+  can_view_workouts: boolean; can_view_body: boolean; can_view_photos: boolean;
+}
+const PERMS = [
+  ['can_view_workouts', 'Workouts'],
+  ['can_view_body', 'Body weight'],
+  ['can_view_photos', 'Progress photos'],
+] as const;
+
+/** The people coaching you, and exactly what each of them may see. You can stop sharing at any time. */
+export function Trainers() {
+  const [trainers, setTrainers] = useState<Trainer[] | null>(null);
+  const [err, setErr] = useState('');
+  const load = () => api<Trainer[]>('/coach/trainers').then(setTrainers).catch((e: Error) => { setErr(e.message); setTrainers([]); });
+  useEffect(() => { void load(); }, []);
+
+  async function toggle(t: Trainer, key: (typeof PERMS)[number][0]) {
+    try { await api(`/coach/links/${t.link_id}/permissions`, { method: 'PATCH', body: { [key]: !t[key] } }); await load(); }
+    catch (e) { setErr((e as Error).message); }
+  }
+
+  return (
+    <>
+      <h2>Your trainer</h2>
+      {err && <p className="notice" role="alert">{err}</p>}
+      {trainers && trainers.length === 0 && (
+        <p className="muted">No trainer yet. When a trainer invites you and you accept, you choose here what they can see.</p>
+      )}
+      {trainers?.map((t) => (
+        <div className="card" key={t.link_id}>
+          <div className="profile">
+            <Avatar name={t.first_name} />
+            <div>
+              <h3 style={{ margin: 0 }}>{t.first_name}</h3>
+              <p className="muted">{placeLine(t.gym_name, t.location) || 'Trainer'}</p>
+            </div>
+          </div>
+          <p className="muted" style={{ marginTop: 12 }}>What {t.first_name} can see</p>
+          {PERMS.map(([key, label]) => (
+            <label className="switch" key={key}>
+              <input type="checkbox" checked={t[key]} onChange={() => toggle(t, key)} />
+              {label}
+            </label>
+          ))}
+          <button className="ghost danger" onClick={async () => { await api(`/coach/links/${t.link_id}`, { method: 'DELETE' }); await load(); }}>
+            Stop working with {t.first_name}
+          </button>
+        </div>
+      ))}
+    </>
+  );
+}

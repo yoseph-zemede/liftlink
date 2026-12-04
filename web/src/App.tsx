@@ -1,14 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, tg } from './api';
 import { Workout } from './Workout';
 import { Plan } from './Plan';
 import { Progress } from './Progress';
-import { Coach } from './Coach';
+import { Clients } from './Clients';
 import { Settings } from './Settings';
-import type { Unit } from './plates';
+import { Onboarding } from './Onboarding';
+import { Icon, PageHead, type IconName } from './ui';
+import type { Me, User } from './types';
 
-interface Me { user: { first_name: string; unit: Unit }; clients: number; trainers: number; startParam: string | null }
-type Tab = 'train' | 'plan' | 'progress' | 'coach' | 'settings';
+type Tab = 'train' | 'plan' | 'progress' | 'clients' | 'settings';
 
 function Diagnostics({ err }: { err: string }) {
   const [health, setHealth] = useState('checking…');
@@ -20,21 +21,14 @@ function Diagnostics({ err }: { err: string }) {
   const inTelegram = Boolean(tg?.initData);
   return (
     <main>
-      <h2>Could not sign in</h2>
-      <p className="notice">{err}</p>
-      {!inTelegram ? (
-        <p>
-          This page was not opened as a Telegram Mini App, so there is no sign-in data. Open it from Telegram using your
-          bot's Mini App link (t.me/your_bot/short_name) instead of the website address.
-        </p>
-      ) : (
-        <p>Telegram sign-in data was sent, but the server did not accept it. See the details below.</p>
-      )}
-      <p className="muted">
-        Opened inside Telegram: {inTelegram ? 'yes' : 'no'}
-        <br />
-        Server health check: {health}
+      <PageHead title="Could not sign in" />
+      <p className="notice" role="alert">{err}</p>
+      <p>
+        {inTelegram
+          ? 'Telegram sign-in data was sent, but the server did not accept it. See the details below.'
+          : 'This page was not opened as a Telegram Mini App, so there is no sign-in data. Open it from Telegram using your bot’s Mini App link (t.me/your_bot/short_name) instead of the website address.'}
       </p>
+      <p className="muted">Opened inside Telegram: {inTelegram ? 'yes' : 'no'}<br />Server health check: {health}</p>
     </main>
   );
 }
@@ -42,27 +36,68 @@ function Diagnostics({ err }: { err: string }) {
 export function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [err, setErr] = useState('');
+  const [tab, setTab] = useState<Tab>('train');
+  const [banner, setBanner] = useState('');
+  const handledInvite = useRef(false);
   const startParam = tg?.initDataUnsafe.start_param ?? null;
-  const [tab, setTab] = useState<Tab>(startParam?.startsWith('invite_') ? 'coach' : 'train');
 
-  useEffect(() => { api<Me>('/me').then(setMe).catch((e: Error) => setErr(e.message)); }, []);
+  const refresh = () => api<Me>('/me').then(setMe);
+  useEffect(() => { refresh().catch((e: Error) => setErr(e.message)); }, []);
+
+  // An invite link opens the app; once setup is finished, accept it.
+  useEffect(() => {
+    if (!me?.user.onboarded_at || handledInvite.current) return;
+    const token = startParam?.startsWith('invite_') ? startParam.slice(7) : null;
+    if (!token) return;
+    handledInvite.current = true;
+    api<{ trainer: { first_name: string } }>(`/coach/invites/${token}/accept`, { method: 'POST', body: {} })
+      .then((r) => { setBanner(`You are now linked with ${r.trainer.first_name}. They can see your workouts. You can change what they see in Settings.`); return refresh(); })
+      .catch((e: Error) => { if (!/no longer valid|already linked/i.test(e.message)) setBanner(e.message); });
+  }, [me, startParam]);
 
   if (err) return <Diagnostics err={err} />;
   if (!me) return <main><p className="muted">Loading…</p></main>;
+  if (!me.user.onboarded_at) {
+    return <Onboarding name={me.user.first_name} onDone={(user) => setMe({ ...me, user })} />;
+  }
 
-  const tabs: [Tab, string][] = [['train', 'Train'], ['plan', 'Plan'], ['progress', 'Progress'], ['coach', 'Coach'], ['settings', 'Settings']];
+  const setUser = (user: User) => {
+    setMe({ ...me, user });
+    if (!user.is_trainer && tab === 'clients') setTab('settings');
+  };
+
+  const tabs: [Tab, string, IconName][] = [
+    ['train', 'Train', 'train'],
+    ['plan', 'Plan', 'plan'],
+    ['progress', 'Progress', 'progress'],
+    ...(me.user.is_trainer ? [['clients', 'Clients', 'clients'] as [Tab, string, IconName]] : []),
+    ['settings', 'Settings', 'settings'],
+  ];
+
   return (
     <>
       <main>
-        {tab === 'train' && <Workout unit={me.user.unit} />}
+        {banner && (
+          <div className="notice" role="status">
+            <p>{banner}</p>
+            <div className="row">
+              <button className="ghost fit" onClick={() => { setTab('settings'); setBanner(''); }}>Choose what they see</button>
+              <button className="ghost fit" onClick={() => setBanner('')}>Dismiss</button>
+            </div>
+          </div>
+        )}
+        {tab === 'train' && <Workout user={me.user} />}
         {tab === 'plan' && <Plan />}
         {tab === 'progress' && <Progress unit={me.user.unit} />}
-        {tab === 'coach' && <Coach startParam={startParam} />}
-        {tab === 'settings' && <Settings unit={me.user.unit} onUnit={(unit) => setMe({ ...me, user: { ...me.user, unit } })} />}
+        {tab === 'clients' && me.user.is_trainer && <Clients />}
+        {tab === 'settings' && <Settings me={me} onUser={setUser} />}
       </main>
-      <nav>
-        {tabs.map(([key, label]) => (
-          <button key={key} aria-current={tab === key} onClick={() => setTab(key)}>{label}</button>
+      <nav aria-label="Main">
+        {tabs.map(([key, label, icon]) => (
+          <button key={key} aria-current={tab === key ? 'page' : undefined} onClick={() => setTab(key)}>
+            <span className="nav-icon"><Icon name={icon} /></span>
+            {label}
+          </button>
         ))}
       </nav>
     </>

@@ -38,12 +38,11 @@ export function Picker({ onPick, onClose }: { onPick: (e: Exercise) => void; onC
         {items.map((e) => (
           <li key={e.id}>
             <button className="item" onClick={() => onPick(e)}>
-              <strong>{e.name}</strong>
-              <span className="muted">{e.primary_muscles.join(', ')}</span>
+              <span className="grow"><strong>{e.name}</strong><span className="muted">{e.primary_muscles.join(', ')}</span></span>
             </button>
           </li>
         ))}
-        {!loading && items.length === 0 && <li className="muted pad">No exercises match.</li>}
+        {!loading && items.length === 0 && <li className="muted pad" style={{ padding: 16 }}>No exercises match.</li>}
       </ul>
     </div>
   );

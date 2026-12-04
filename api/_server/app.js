@@ -9,7 +9,23 @@ import { notify } from "./bot.js";
 import { validateInitData } from "./telegram-auth.js";
 import { mimeFor, safeJoin } from "./static.js";
 import { activeLink, assertCanView, HttpError } from "./access.js";
+import { canStopBeingTrainer, cleanGymName, cleanLocation, ProfileError } from "./profile.js";
+import { exportCsv, ImportError, parseWorkouts } from "./importer.js";
+import { previewImport, runImport } from "./import-db.js";
+import { decodeJpeg, MAX_IMAGE_BYTES, MAX_PHOTOS_PER_USER, MAX_THUMB_BYTES } from "./photos.js";
 import { bestOf, detectPrs, progressByWorkout, workoutVolume } from "./training.js";
+const USER_COLUMNS = 'id, telegram_id, first_name, username, language, unit, week_start, is_trainer, gym_name, location, onboarded_at';
+/** Runs a profile check and turns its error into a 400 the app can show. */
+function checked(fn) {
+    try {
+        return fn();
+    }
+    catch (e) {
+        if (e instanceof ProfileError)
+            throw new HttpError(400, e.message);
+        throw e;
+    }
+}
 // ---------- validation schemas ----------
 const id = z.string().uuid();
 const setType = z.enum(['warmup', 'normal', 'drop', 'rest_pause']);
@@ -32,6 +48,7 @@ const routineBody = z.object({
         backup_exercise_id: id.nullish(),
         progression: z.enum(['linear', 'double', 'triple', 'time']).nullish(),
         progression_step: z.number().min(0).max(100).nullish(),
+        rep_min: z.number().int().min(1).max(100).nullish(),
         sets: z.array(plannedSet).max(30).default([]),
     }))
         .max(40),
@@ -52,6 +69,7 @@ const workoutBody = z.object({
     ended_at: z.coerce.date(),
     notes: z.string().max(2000).nullish(),
     backfilled: z.boolean().default(false),
+    deload: z.boolean().default(false), // a lighter session; the next one resumes from the last normal session
     exercises: z
         .array(z.object({
         exercise_id: id,
@@ -64,8 +82,8 @@ const workoutBody = z.object({
 // ---------- routines ----------
 async function insertRoutineExercises(db, routineId, exercises) {
     for (const [i, ex] of exercises.entries()) {
-        const re = await db.query(`INSERT INTO routine_exercises (routine_id, exercise_id, position, superset_group, rest_seconds, backup_exercise_id, progression, progression_step)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`, [routineId, ex.exercise_id, i + 1, ex.superset_group ?? null, ex.rest_seconds ?? null, ex.backup_exercise_id ?? null, ex.progression ?? null, ex.progression_step ?? null]);
+        const re = await db.query(`INSERT INTO routine_exercises (routine_id, exercise_id, position, superset_group, rest_seconds, backup_exercise_id, progression, progression_step, rep_min)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`, [routineId, ex.exercise_id, i + 1, ex.superset_group ?? null, ex.rest_seconds ?? null, ex.backup_exercise_id ?? null, ex.progression ?? null, ex.progression_step ?? null, ex.rep_min ?? null]);
         for (const [j, s] of ex.sets.entries()) {
             await db.query(`INSERT INTO planned_sets (routine_exercise_id, set_number, set_type, target_reps, target_seconds, target_weight, target_rpe)
          VALUES ($1, $2, $3, $4, $5, $6, $7)`, [re.rows[0].id, j + 1, s.set_type, s.target_reps ?? null, s.target_seconds ?? null, s.target_weight ?? null, s.target_rpe ?? null]);
@@ -85,7 +103,7 @@ const ROUTINES_SQL = `
     COALESCE((
       SELECT json_agg(x ORDER BY x.position) FROM (
         SELECT re.id, re.exercise_id, e.name AS exercise_name, e.kind, re.position, re.superset_group,
-               re.rest_seconds, re.backup_exercise_id, re.progression, re.progression_step,
+               re.rest_seconds, re.backup_exercise_id, re.progression, re.progression_step, re.rep_min,
                COALESCE((SELECT json_agg(ps ORDER BY ps.set_number) FROM planned_sets ps WHERE ps.routine_exercise_id = re.id), '[]') AS sets
         FROM routine_exercises re JOIN exercises e ON e.id = re.exercise_id
         WHERE re.routine_id = r.id
@@ -166,7 +184,7 @@ export function buildApp() {
         const { rows } = await pool.query(`INSERT INTO users (telegram_id, first_name, username, language)
        VALUES ($1, $2, $3, $4)
        ON CONFLICT (telegram_id) DO UPDATE SET first_name = EXCLUDED.first_name, username = EXCLUDED.username
-       RETURNING id, telegram_id, first_name, username, language, unit, week_start`, [tg.id, tg.first_name, tg.username ?? null, tg.language_code ?? 'en']);
+       RETURNING ${USER_COLUMNS}`, [tg.id, tg.first_name, tg.username ?? null, tg.language_code ?? 'en']);
         req.user = rows[0];
     });
     // ----- profile -----
@@ -175,13 +193,35 @@ export function buildApp() {
               (SELECT count(*) FROM coach_links WHERE trainee_id = $1 AND status = 'active')::int AS trainers`, [req.user.id]);
         return { user: req.user, ...rows[0], startParam: req.startParam ?? null };
     });
+    // First-run setup: role, gym, location and unit in one step. Safe to repeat; it keeps the first completion time.
+    app.post('/api/onboarding', async (req) => {
+        const b = z
+            .object({ is_trainer: z.boolean(), gym_name: z.string(), location: z.string(), unit: z.enum(['kg', 'lb']).default('kg') })
+            .parse(req.body);
+        const gym = checked(() => cleanGymName(b.gym_name));
+        const location = checked(() => cleanLocation(b.location));
+        const { rows } = await pool.query(`UPDATE users SET is_trainer = $2, gym_name = $3, location = $4, unit = $5, onboarded_at = COALESCE(onboarded_at, now())
+       WHERE id = $1 RETURNING ${USER_COLUMNS}`, [req.user.id, b.is_trainer, gym, location, b.unit]);
+        return rows[0];
+    });
     app.patch('/api/me', async (req) => {
         const body = z
-            .object({ unit: z.enum(['kg', 'lb']), week_start: z.union([z.literal(0), z.literal(1)]) })
+            .object({
+            unit: z.enum(['kg', 'lb']), week_start: z.union([z.literal(0), z.literal(1)]),
+            gym_name: z.string(), location: z.string(), is_trainer: z.boolean(),
+        })
             .partial()
             .parse(req.body);
-        const { rows } = await pool.query(`UPDATE users SET unit = COALESCE($2, unit), week_start = COALESCE($3, week_start)
-       WHERE id = $1 RETURNING id, telegram_id, first_name, username, language, unit, week_start`, [req.user.id, body.unit ?? null, body.week_start ?? null]);
+        const gym = body.gym_name === undefined ? null : checked(() => cleanGymName(body.gym_name));
+        const location = body.location === undefined ? null : checked(() => cleanLocation(body.location));
+        if (body.is_trainer === false && req.user.is_trainer) {
+            const n = (await pool.query(`SELECT count(*)::int AS n FROM coach_links WHERE trainer_id = $1 AND status = 'active'`, [req.user.id])).rows[0].n;
+            if (!canStopBeingTrainer(n))
+                throw new HttpError(409, 'You still have clients. End your coaching links with them first, then you can switch back.');
+        }
+        const { rows } = await pool.query(`UPDATE users SET unit = COALESCE($2, unit), week_start = COALESCE($3, week_start),
+              gym_name = COALESCE($4, gym_name), location = COALESCE($5, location), is_trainer = COALESCE($6, is_trainer)
+       WHERE id = $1 RETURNING ${USER_COLUMNS}`, [req.user.id, body.unit ?? null, body.week_start ?? null, gym, location, body.is_trainer ?? null]);
         return rows[0];
     });
     // ----- exercises -----
@@ -254,8 +294,8 @@ export function buildApp() {
             const dup = await c.query(`SELECT id FROM workouts WHERE user_id = $1 AND client_id = $2`, [req.user.id, body.client_id]);
             if (dup.rows[0])
                 return { id: dup.rows[0].id, duplicate: true, prs: [], volume: 0 };
-            const w = await c.query(`INSERT INTO workouts (user_id, routine_id, name, started_at, ended_at, notes, backfilled, client_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`, [req.user.id, body.routine_id ?? null, body.name, body.started_at, body.ended_at, body.notes ?? null, body.backfilled, body.client_id]);
+            const w = await c.query(`INSERT INTO workouts (user_id, routine_id, name, started_at, ended_at, notes, backfilled, client_id, deload)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`, [req.user.id, body.routine_id ?? null, body.name, body.started_at, body.ended_at, body.notes ?? null, body.backfilled, body.client_id, body.deload]);
             const workoutId = w.rows[0].id;
             const prs = [];
             const allSets = [];
@@ -292,7 +332,7 @@ export function buildApp() {
         return reply.code(result.duplicate ? 200 : 201).send(result);
     });
     const SUMMARY_SQL = `
-    SELECT w.id, w.name, w.started_at, w.ended_at, w.backfilled,
+    SELECT w.id, w.name, w.started_at, w.ended_at, w.backfilled, w.deload,
            (SELECT count(*) FROM workout_exercises we WHERE we.workout_id = w.id)::int AS exercise_count,
            COALESCE((SELECT sum(s.weight * s.reps) FROM sets s JOIN workout_exercises we ON we.id = s.workout_exercise_id
                      WHERE we.workout_id = w.id AND s.completed AND s.set_type <> 'warmup'), 0) AS volume,
@@ -353,7 +393,7 @@ export function buildApp() {
               (SELECT json_agg(json_build_object('weight', s.weight, 'reps', s.reps) ORDER BY s.set_number)
                FROM sets s WHERE s.workout_exercise_id = we.id AND s.completed AND s.set_type <> 'warmup') AS sets
        FROM workout_exercises we JOIN workouts w ON w.id = we.workout_id
-       WHERE w.user_id = $1 AND we.exercise_id = ANY($2::uuid[])
+       WHERE w.user_id = $1 AND we.exercise_id = ANY($2::uuid[]) AND NOT w.deload
          AND EXISTS (SELECT 1 FROM sets s2 WHERE s2.workout_exercise_id = we.id AND s2.completed AND s2.set_type <> 'warmup')
        ORDER BY we.exercise_id, w.started_at DESC`, [req.user.id, list]);
         return Object.fromEntries(rows.map((r) => [r.exercise_id, r.sets]));
@@ -386,9 +426,107 @@ export function buildApp() {
     });
     const bodyHistory = (uid) => pool.query(`SELECT day, weight_kg FROM body_metrics WHERE user_id = $1 ORDER BY day DESC LIMIT 365`, [uid]);
     app.get('/api/body', async (req) => (await bodyHistory(req.user.id)).rows);
+    // ----- progress photos -----
+    // Owners always see their own; a trainer needs the client's "photos" permission. Images are fetched with the
+    // normal auth header (the app turns them into blob URLs), so a link to one cannot be opened by anyone else.
+    const photoList = (uid) => pool.query(`SELECT id, taken_on, note FROM progress_photos WHERE user_id = $1 ORDER BY taken_on DESC, created_at DESC LIMIT 150`, [uid]).then((r) => r.rows);
+    const photoImage = async (uid, photoId, size, reply) => {
+        const column = size === 'thumb' ? 'thumb' : 'image';
+        const { rows } = await pool.query(`SELECT ${column} AS bytes FROM progress_photos WHERE id = $1 AND user_id = $2`, [photoId, uid]);
+        if (!rows[0])
+            throw new HttpError(404, 'Photo not found');
+        return reply.header('content-type', 'image/jpeg').header('cache-control', 'private, max-age=86400').send(rows[0].bytes);
+    };
+    const photoParam = (req) => z.object({ photoId: id }).parse(req.params).photoId;
+    const sizeQuery = (req) => z.object({ size: z.enum(['thumb', 'full']).optional() }).parse(req.query).size;
+    app.get('/api/photos', async (req) => photoList(req.user.id));
+    app.get(`${CLIENT}/photos`, async (req) => photoList(await clientOf(req, 'photos')));
+    app.get('/api/photos/:photoId/image', async (req, reply) => photoImage(req.user.id, photoParam(req), sizeQuery(req), reply));
+    app.get(`${CLIENT}/photos/:photoId/image`, async (req, reply) => photoImage(await clientOf(req, 'photos'), photoParam(req), sizeQuery(req), reply));
+    app.post('/api/photos', { bodyLimit: 2 * 1024 * 1024 }, async (req, reply) => {
+        const b = z
+            .object({
+            taken_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+            note: z.string().trim().max(200).nullish(),
+            image_base64: z.string().min(8).max(1_800_000),
+            thumb_base64: z.string().min(8).max(250_000),
+        })
+            .parse(req.body);
+        let image;
+        let thumb;
+        try {
+            image = decodeJpeg(b.image_base64, MAX_IMAGE_BYTES);
+            thumb = decodeJpeg(b.thumb_base64, MAX_THUMB_BYTES);
+        }
+        catch (e) {
+            throw new HttpError(400, e.message);
+        }
+        const count = (await pool.query(`SELECT count(*)::int AS n FROM progress_photos WHERE user_id = $1`, [req.user.id])).rows[0].n;
+        if (count >= MAX_PHOTOS_PER_USER)
+            throw new HttpError(409, `You have reached the limit of ${MAX_PHOTOS_PER_USER} photos. Delete some first.`);
+        const { rows } = await pool.query(`INSERT INTO progress_photos (user_id, taken_on, note, image, thumb) VALUES ($1, $2::date, $3, $4, $5) RETURNING id, taken_on, note`, [req.user.id, b.taken_on, b.note || null, image, thumb]);
+        return reply.code(201).send(rows[0]);
+    });
+    app.delete('/api/photos/:photoId', async (req, reply) => {
+        const r = await pool.query(`DELETE FROM progress_photos WHERE id = $1 AND user_id = $2`, [photoParam(req), req.user.id]);
+        if (!r.rowCount)
+            throw new HttpError(404, 'Photo not found');
+        return reply.code(204).send();
+    });
+    // ----- import and export -----
+    const MAX_IMPORT_SETS = 60_000;
+    // Reads a Strong, Hevy or FitNotes CSV. With dry_run it only reports what it found, so the person can confirm first.
+    app.post('/api/import', { bodyLimit: 4.5 * 1024 * 1024 }, async (req) => {
+        const b = z
+            .object({ csv: z.string().min(10).max(4_200_000), source_unit: z.enum(['kg', 'lb']).optional(), dry_run: z.boolean().default(false) })
+            .parse(req.body);
+        let parsed;
+        try {
+            parsed = parseWorkouts(b.csv, req.user.unit, b.source_unit ?? req.user.unit);
+        }
+        catch (e) {
+            if (e instanceof ImportError)
+                throw new HttpError(400, e.message);
+            throw e;
+        }
+        const sets = parsed.workouts.reduce((n, w) => n + w.exercises.reduce((m, ex) => m + ex.sets.length, 0), 0);
+        if (sets > MAX_IMPORT_SETS)
+            throw new HttpError(413, `This file has ${sets} sets, more than the limit of ${MAX_IMPORT_SETS}. Split it by year and import the parts.`);
+        const preview = await previewImport(pool, req.user.id, parsed.workouts);
+        const summary = {
+            format: parsed.format,
+            unit_known: parsed.unitKnown,
+            workouts: parsed.workouts.length,
+            sets,
+            first_date: parsed.workouts[0].started_at.toISOString().slice(0, 10),
+            last_date: parsed.workouts.at(-1).started_at.toISOString().slice(0, 10),
+            skipped_rows: parsed.skippedRows,
+            exercises_matched: preview.matched,
+            exercises_new: preview.added,
+            new_exercise_names: preview.addedNames,
+        };
+        if (b.dry_run)
+            return { ...summary, dry_run: true };
+        if (!parsed.unitKnown && !b.source_unit)
+            throw new HttpError(400, 'Say whether the weights in this file are in kg or lb.');
+        const outcome = await tx((c) => runImport(c, req.user.id, parsed.workouts, parsed.format));
+        return { ...summary, ...outcome, dry_run: false };
+    });
+    // Every completed set as a CSV that Strong-style importers (including this one) can read.
+    app.get('/api/export', async (req) => {
+        const { rows } = await pool.query(`SELECT w.name AS workout_name, w.started_at, w.ended_at, e.name AS exercise_name,
+              s.set_number, s.set_type, s.weight, s.reps, s.seconds, s.rpe
+       FROM sets s JOIN workout_exercises we ON we.id = s.workout_exercise_id
+       JOIN workouts w ON w.id = we.workout_id JOIN exercises e ON e.id = we.exercise_id
+       WHERE w.user_id = $1 AND s.completed
+       ORDER BY w.started_at, we.position, s.set_number LIMIT 200000`, [req.user.id]);
+        return { filename: `liftlink-export-${new Date().toISOString().slice(0, 10)}.csv`, sets: rows.length, csv: exportCsv(rows, req.user.unit) };
+    });
     // ----- coaching -----
     const link = (token) => `https://t.me/${config.botUsername}/${config.miniAppShortName}?startapp=invite_${token}`;
     app.post('/api/coach/invites', async (req, reply) => {
+        if (!req.user.is_trainer)
+            throw new HttpError(403, 'Switch on trainer mode in Settings to invite clients.');
         const token = randomBytes(16).toString('base64url');
         await pool.query(`INSERT INTO coach_links (trainer_id, invite_token) VALUES ($1, $2)`, [req.user.id, token]);
         return reply.code(201).send({ token, link: link(token) });
@@ -412,7 +550,7 @@ export function buildApp() {
         }
     });
     app.get('/api/coach/clients', async (req) => {
-        const { rows } = await pool.query(`SELECT cl.id AS link_id, u.id AS user_id, u.first_name, u.username, u.unit,
+        const { rows } = await pool.query(`SELECT cl.id AS link_id, u.id AS user_id, u.first_name, u.username, u.unit, u.gym_name, u.location,
               cl.can_view_workouts, cl.can_view_body, cl.can_view_photos, cl.accepted_at,
               CASE WHEN cl.can_view_workouts THEN (SELECT max(started_at) FROM workouts w WHERE w.user_id = u.id) END AS last_workout,
               CASE WHEN cl.can_view_workouts THEN (SELECT count(*) FROM workouts w WHERE w.user_id = u.id AND w.started_at > now() - interval '7 days')::int END AS workouts_7d
@@ -421,7 +559,7 @@ export function buildApp() {
         return rows;
     });
     app.get('/api/coach/trainers', async (req) => {
-        const { rows } = await pool.query(`SELECT cl.id AS link_id, u.id AS user_id, u.first_name, u.username,
+        const { rows } = await pool.query(`SELECT cl.id AS link_id, u.id AS user_id, u.first_name, u.username, u.gym_name, u.location,
               cl.can_view_workouts, cl.can_view_body, cl.can_view_photos
        FROM coach_links cl JOIN users u ON u.id = cl.trainer_id
        WHERE cl.trainee_id = $1 AND cl.status = 'active' ORDER BY u.first_name`, [req.user.id]);
@@ -483,6 +621,7 @@ export function buildApp() {
                 backup_exercise_id: e.backup_exercise_id,
                 progression: e.progression,
                 progression_step: e.progression_step,
+                rep_min: e.rep_min,
                 sets: e.sets,
             })),
         });

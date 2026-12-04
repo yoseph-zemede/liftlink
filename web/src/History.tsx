@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from './api';
 
-interface Summary { id: string; name: string; started_at: string; exercise_count: number; volume: number; pr_count: number }
+interface Summary { id: string; name: string; started_at: string; exercise_count: number; volume: number; pr_count: number; deload?: boolean }
 interface Detail {
   id: string; name: string; started_at: string; ended_at: string;
   exercises: { id: string; name: string; sets: { set_number: number; weight: number | null; reps: number | null; set_type: string; completed: boolean }[] }[];
@@ -28,7 +28,7 @@ export function WorkoutDetail({ id, onBack }: { id: string; onBack: () => void }
   return (
     <section>
       <button className="ghost" onClick={onBack}>Back</button>
-      <h2>{d.name}</h2>
+      <h2 style={{ marginTop: 8 }}>{d.name}</h2>
       <p className="muted">{fmtDate(d.started_at)}</p>
       {d.exercises.map((e) => (
         <div className="card" key={e.id}>
@@ -67,10 +67,12 @@ export function WorkoutList({ path, empty }: { path: string; empty: string }) {
       {items.map((w) => (
         <li key={w.id}>
           <button className="item" onClick={() => setOpen(w.id)}>
-            <strong>{w.name}</strong>
-            <span className="muted">
-              {fmtDate(w.started_at)} · {w.exercise_count} exercises · {Math.round(w.volume)} volume
-              {w.pr_count ? ` · ${w.pr_count} PR${w.pr_count > 1 ? 's' : ''}` : ''}
+            <span className="grow">
+              <strong>{w.name} {w.deload && <span className="tag">Deload</span>}</strong>
+              <span className="muted">
+                {fmtDate(w.started_at)}, {w.exercise_count} {w.exercise_count === 1 ? 'exercise' : 'exercises'}, {Math.round(w.volume).toLocaleString()} lifted
+                {w.pr_count ? `, ${w.pr_count} ${w.pr_count > 1 ? 'records' : 'record'}` : ''}
+              </span>
             </span>
           </button>
         </li>

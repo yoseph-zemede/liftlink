@@ -1,8 +1,12 @@
 interface TelegramWebApp {
   initData: string;
   initDataUnsafe: { start_param?: string };
+  colorScheme?: 'light' | 'dark';
   ready(): void;
   expand(): void;
+  setHeaderColor?(color: string): void;
+  setBackgroundColor?(color: string): void;
+  onEvent?(event: string, handler: () => void): void;
   HapticFeedback?: { impactOccurred(s: 'light' | 'medium'): void; notificationOccurred(s: 'success' | 'error'): void };
   openTelegramLink(url: string): void;
 }
@@ -36,3 +40,13 @@ export async function api<T = unknown>(path: string, init: { method?: string; bo
 
 export const haptic = (kind: 'light' | 'success' = 'light') =>
   kind === 'success' ? tg?.HapticFeedback?.notificationOccurred('success') : tg?.HapticFeedback?.impactOccurred('light');
+
+/** Fetches a binary resource (an image) with the normal sign-in header. */
+export async function apiBlob(path: string): Promise<Blob> {
+  const headers: Record<string, string> = { 'ngrok-skip-browser-warning': '1' };
+  if (tg?.initData) headers.authorization = `tma ${tg.initData}`;
+  else if (devUser) headers['x-dev-user'] = devUser;
+  const res = await fetch(`/api${path}`, { headers });
+  if (!res.ok) throw new ApiError(res.status, `Request failed (${res.status})`);
+  return res.blob();
+}
