@@ -103,7 +103,59 @@ records), headings and numbers use Barlow Condensed and text uses Barlow (loaded
 a fallback), and each set's tick is a plate that fills in when done. Light or dark follows Telegram. Colours and
 spacing are tokens at the top of `web/src/styles.css`.
 
+## Exercise library
+
+Plan, then Exercises: browse by category (chest, back, legs and so on), filter by equipment, search by name or muscle,
+and open any exercise for its demonstration, description and step-by-step instructions. A starter set of 33 exercises,
+written for this app, is there from the start. The picker used when logging or building a routine is the same library.
+
+### Importing the openGym library
+
+The importer runs on your own computer against a copy of the openGym repository, so you stay in control of what is
+imported and where the media is hosted.
+
+```bash
+git clone https://github.com/DuarteSantos8/openGym ../openGym
+# 1. Look first. Nothing is written; it reports what it found and how it was mapped.
+npm run import:exercises -- --source opengym --path ../openGym --media-dir ../openGym/catalogue/media --dry-run
+# 2. Import for real (uses DATABASE_URL from server/.env, so point it at your Neon database).
+npm run import:exercises -- --source opengym --path ../openGym --media-dir ../openGym/catalogue/media
+```
+
+Running it again updates what it added before. An exercise that already exists under the same words (for example a
+starter exercise) is enriched, not duplicated, so existing workouts keep working.
+
+**Media.** Upload the media folder to your own hosting (Cloudflare R2, Backblaze B2, S3 or any static site) and set
+`MEDIA_BASE_URL` to its address. Each exercise stores a path that is joined to that address. Videos (mp4 or webm) play
+in a looping player; animations and images are shown at their own size. With no `MEDIA_BASE_URL`, no media is shown.
+
+**Please check the licence first.** openGym's code is AGPL-3.0, but its README says the exercise media is *not* covered by
+that licence: the animations are copyrighted by Gym visual and licensed for use in openGym only. Using them in this app
+needs their permission (gymvisual.com). The exercise text is openGym's own and sits in an AGPL-licensed repository, so
+reusing it may carry AGPL obligations for your app too. If you want a library with no such questions, the public-domain
+free-exercise-db imports the same way: `--source free-exercise-db --path <folder>/dist/exercises.json`.
+
+**About the field mapping.** openGym's catalogue README could not be read while this was built, so the importer accepts
+the common spellings of each field and tells you exactly which fields it found. If the dry run shows steps, muscles or
+media going unmapped, send me the "Fields found" line and the mapping is a small change.
+
 ## What the app does today
+
+**Profiles, goals and coaches**
+- Fitness profile (Settings): date of birth, gender, height, weight, target weight, body fat, waist, chest, hips, arm
+  and thigh, plus goals (muscle gain, weight loss, toning, strength, general fitness, endurance), experience, days a week
+  and injuries or limitations. Pound users type pounds and inches; it is stored in kilograms and centimetres.
+  A coach sees it only if the member allows it, together with plain starting points for a plan based on the goals.
+  Weight appears only if body weight is shared too.
+- Coaches find registered customers by name or Telegram username and invite them directly; the customer accepts or
+  declines, and sees the coach's rating and profile first. The Telegram link still works for people not on LiftLink.
+  People can switch off being found. A coach cannot re-invite someone who declined for 14 days, and can have at most
+  50 invitations waiting.
+- Coach profile: picture, full name, biography, specializations, areas of expertise, qualifications and certifications,
+  years of experience, training approach, languages, formats and availability, with a completeness meter.
+- Ratings and reviews: clients rate 1 to 5 and write feedback, optionally shown as "A client". Only people with an
+  accepted coaching link can review, and only after `REVIEW_MIN_DAYS` (7 by default; set 0 while testing). One review
+  per client per coach, which they can edit or delete. Every review shows a "Verified client" tag.
 
 **First run**
 - New users are asked whether they are here to train or are a trainer, then for their gym name, location and

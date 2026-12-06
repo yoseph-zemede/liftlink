@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { Component, type ReactNode } from 'react';
 import { initials } from './home';
 
 export type IconName = 'train' | 'plan' | 'progress' | 'clients' | 'settings';
@@ -38,4 +38,21 @@ export function Empty({ icon, title, children }: { icon: IconName; title: string
       {children && <p>{children}</p>}
     </div>
   );
+}
+
+/** If a screen fails to draw, show a plain message and a way back instead of a blank page. */
+export class Boundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch(error: Error) { console.error('Screen failed:', error); }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <section>
+        <PageHead title="Something went wrong" sub="This screen could not be shown. Your data is safe." />
+        <button className="primary" onClick={() => this.setState({ failed: false })}>Try again</button>
+        <button className="secondary" onClick={() => window.location.reload()}>Reload the app</button>
+      </section>
+    );
+  }
 }

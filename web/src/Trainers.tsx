@@ -2,12 +2,15 @@ import { useEffect, useState } from 'react';
 import { api } from './api';
 import { Avatar } from './ui';
 import { placeLine } from './home';
+import { CoachProfileView, RatingLine } from './CoachProfile';
 
 interface Trainer {
-  link_id: string; first_name: string; gym_name: string | null; location: string | null;
-  can_view_workouts: boolean; can_view_body: boolean; can_view_photos: boolean;
+  link_id: string; user_id: string; first_name: string; gym_name: string | null; location: string | null;
+  rating_average: number | null; rating_count: number;
+  can_view_workouts: boolean; can_view_body: boolean; can_view_photos: boolean; can_view_profile: boolean;
 }
 const PERMS = [
+  ['can_view_profile', 'Fitness profile and goals'],
   ['can_view_workouts', 'Workouts'],
   ['can_view_body', 'Body weight'],
   ['can_view_photos', 'Progress photos'],
@@ -17,6 +20,7 @@ const PERMS = [
 export function Trainers() {
   const [trainers, setTrainers] = useState<Trainer[] | null>(null);
   const [err, setErr] = useState('');
+  const [viewing, setViewing] = useState<string | null>(null);
   const load = () => api<Trainer[]>('/coach/trainers').then(setTrainers).catch((e: Error) => { setErr(e.message); setTrainers([]); });
   useEffect(() => { void load(); }, []);
 
@@ -39,8 +43,10 @@ export function Trainers() {
             <div>
               <h3 style={{ margin: 0 }}>{t.first_name}</h3>
               <p className="muted">{placeLine(t.gym_name, t.location) || 'Trainer'}</p>
+              <RatingLine average={t.rating_average} count={t.rating_count} />
             </div>
           </div>
+          <button className="ghost" onClick={() => setViewing(t.user_id)}>View profile and leave a review</button>
           <p className="muted" style={{ marginTop: 12 }}>What {t.first_name} can see</p>
           {PERMS.map(([key, label]) => (
             <label className="switch" key={key}>
@@ -53,6 +59,7 @@ export function Trainers() {
           </button>
         </div>
       ))}
+      {viewing && <CoachProfileView id={viewing} onClose={() => setViewing(null)} />}
     </>
   );
 }

@@ -9,6 +9,8 @@ import { notify } from './bot.ts';
 import { validateInitData } from './telegram-auth.ts';
 import { mimeFor, safeJoin } from './static.ts';
 import { activeLink, assertCanView, HttpError, type Scope } from './access.ts';
+import { registerLibraryRoutes } from './routes-library.ts';
+import { registerPeopleRoutes } from './routes-people.ts';
 import { canStopBeingTrainer, cleanGymName, cleanLocation, ProfileError } from './profile.ts';
 import { exportCsv, ImportError, parseWorkouts } from './importer.ts';
 import { previewImport, runImport } from './import-db.ts';
@@ -27,9 +29,10 @@ interface User {
   gym_name: string | null;
   location: string | null;
   onboarded_at: string | null;
+  discoverable: boolean;
 }
 
-const USER_COLUMNS = 'id, telegram_id, first_name, username, language, unit, week_start, is_trainer, gym_name, location, onboarded_at';
+const USER_COLUMNS = 'id, telegram_id, first_name, username, language, unit, week_start, is_trainer, gym_name, location, onboarded_at, discoverable';
 
 /** Runs a profile check and turns its error into a 400 the app can show. */
 function checked<T>(fn: () => T): T {
@@ -265,7 +268,9 @@ export function buildApp(): FastifyInstance {
   app.get('/api/me', async (req) => {
     const { rows } = await pool.query(
       `SELECT (SELECT count(*) FROM coach_links WHERE trainer_id = $1 AND status = 'active')::int AS clients,
-              (SELECT count(*) FROM coach_links WHERE trainee_id = $1 AND status = 'active')::int AS trainers`,
+              (SELECT count(*) FROM coach_links WHERE trainee_id = $1 AND status = 'active')::int AS trainers,
+              (SELECT count(*) FROM coach_links WHERE trainee_id = $1 AND status = 'invited')::int AS invitations,
+              EXISTS (SELECT 1 FROM member_profiles WHERE user_id = $1) AS has_profile`,
       [req.user.id],
     );
     return { user: req.user, ...rows[0], startParam: req.startParam ?? null };
@@ -290,7 +295,7 @@ export function buildApp(): FastifyInstance {
     const body = z
       .object({
         unit: z.enum(['kg', 'lb']), week_start: z.union([z.literal(0), z.literal(1)]),
-        gym_name: z.string(), location: z.string(), is_trainer: z.boolean(),
+        gym_name: z.string(), location: z.string(), is_trainer: z.boolean(), discoverable: z.boolean(),
       })
       .partial()
       .parse(req.body);
@@ -302,32 +307,15 @@ export function buildApp(): FastifyInstance {
     }
     const { rows } = await pool.query(
       `UPDATE users SET unit = COALESCE($2, unit), week_start = COALESCE($3, week_start),
-              gym_name = COALESCE($4, gym_name), location = COALESCE($5, location), is_trainer = COALESCE($6, is_trainer)
+              gym_name = COALESCE($4, gym_name), location = COALESCE($5, location), is_trainer = COALESCE($6, is_trainer),
+              discoverable = COALESCE($7, discoverable)
        WHERE id = $1 RETURNING ${USER_COLUMNS}`,
-      [req.user.id, body.unit ?? null, body.week_start ?? null, gym, location, body.is_trainer ?? null],
+      [req.user.id, body.unit ?? null, body.week_start ?? null, gym, location, body.is_trainer ?? null, body.discoverable ?? null],
     );
     return rows[0];
   });
 
   // ----- exercises -----
-
-  // Visible: the global catalogue, my own, and custom exercises from trainers I am linked to.
-  app.get('/api/exercises', async (req) => {
-    const q = z
-      .object({ q: z.string().max(60).optional(), muscle: z.string().max(40).optional() })
-      .parse(req.query);
-    const { rows } = await pool.query(
-      `SELECT id, owner_id, name, primary_muscles, secondary_muscles, equipment, kind, per_side, media_url
-       FROM exercises
-       WHERE (owner_id IS NULL OR owner_id = $1
-              OR owner_id IN (SELECT trainer_id FROM coach_links WHERE trainee_id = $1 AND status = 'active'))
-         AND ($2::text IS NULL OR name ILIKE '%' || $2 || '%')
-         AND ($3::text IS NULL OR $3 = ANY(primary_muscles) OR $3 = ANY(secondary_muscles))
-       ORDER BY name LIMIT 100`,
-      [req.user.id, q.q ?? null, q.muscle ?? null],
-    );
-    return rows;
-  });
 
   app.post('/api/exercises', async (req, reply) => {
     const b = z
@@ -722,7 +710,7 @@ export function buildApp(): FastifyInstance {
   app.get('/api/coach/clients', async (req) => {
     const { rows } = await pool.query(
       `SELECT cl.id AS link_id, u.id AS user_id, u.first_name, u.username, u.unit, u.gym_name, u.location,
-              cl.can_view_workouts, cl.can_view_body, cl.can_view_photos, cl.accepted_at,
+              cl.can_view_workouts, cl.can_view_body, cl.can_view_photos, cl.can_view_profile, cl.accepted_at,
               CASE WHEN cl.can_view_workouts THEN (SELECT max(started_at) FROM workouts w WHERE w.user_id = u.id) END AS last_workout,
               CASE WHEN cl.can_view_workouts THEN (SELECT count(*) FROM workouts w WHERE w.user_id = u.id AND w.started_at > now() - interval '7 days')::int END AS workouts_7d
        FROM coach_links cl JOIN users u ON u.id = cl.trainee_id
@@ -735,7 +723,9 @@ export function buildApp(): FastifyInstance {
   app.get('/api/coach/trainers', async (req) => {
     const { rows } = await pool.query(
       `SELECT cl.id AS link_id, u.id AS user_id, u.first_name, u.username, u.gym_name, u.location,
-              cl.can_view_workouts, cl.can_view_body, cl.can_view_photos
+              cl.can_view_workouts, cl.can_view_body, cl.can_view_photos, cl.can_view_profile, u.id AS user_id,
+              (SELECT round(avg(rating)::numeric, 1) FROM coach_reviews WHERE coach_id = u.id) AS rating_average,
+              (SELECT count(*) FROM coach_reviews WHERE coach_id = u.id)::int AS rating_count
        FROM coach_links cl JOIN users u ON u.id = cl.trainer_id
        WHERE cl.trainee_id = $1 AND cl.status = 'active' ORDER BY u.first_name`,
       [req.user.id],
@@ -747,17 +737,18 @@ export function buildApp(): FastifyInstance {
   app.patch('/api/coach/links/:id/permissions', async (req) => {
     const { id: lid } = z.object({ id }).parse(req.params);
     const b = z
-      .object({ can_view_workouts: z.boolean(), can_view_body: z.boolean(), can_view_photos: z.boolean() })
+      .object({ can_view_workouts: z.boolean(), can_view_body: z.boolean(), can_view_photos: z.boolean(), can_view_profile: z.boolean() })
       .partial()
       .parse(req.body);
     const { rows } = await pool.query(
       `UPDATE coach_links SET
          can_view_workouts = COALESCE($3, can_view_workouts),
          can_view_body     = COALESCE($4, can_view_body),
-         can_view_photos   = COALESCE($5, can_view_photos)
+         can_view_photos   = COALESCE($5, can_view_photos),
+         can_view_profile  = COALESCE($6, can_view_profile)
        WHERE id = $1 AND trainee_id = $2 AND status = 'active'
-       RETURNING id, can_view_workouts, can_view_body, can_view_photos`,
-      [lid, req.user.id, b.can_view_workouts ?? null, b.can_view_body ?? null, b.can_view_photos ?? null],
+       RETURNING id, can_view_workouts, can_view_body, can_view_photos, can_view_profile`,
+      [lid, req.user.id, b.can_view_workouts ?? null, b.can_view_body ?? null, b.can_view_photos ?? null, b.can_view_profile ?? null],
     );
     if (!rows[0]) throw new HttpError(404, 'Link not found');
     return rows[0];
@@ -817,6 +808,9 @@ export function buildApp(): FastifyInstance {
     await notify(t.telegram_id, `${req.user.first_name} assigned you a new routine: ${src.name}`);
     return reply.code(201).send({ id: newId });
   });
+
+  registerLibraryRoutes(app);
+  registerPeopleRoutes(app);
 
   // ----- built web app (single origin, so one tunnel is enough) -----
 

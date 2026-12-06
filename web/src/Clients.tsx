@@ -3,6 +3,8 @@ import { api, tg } from './api';
 import { Progress } from './Progress';
 import { Avatar, Empty, PageHead } from './ui';
 import { placeLine } from './home';
+import { FindClients } from './Invitations';
+import { ClientProfile } from './MemberProfile';
 import type { Unit } from './plates';
 
 interface Client {
@@ -73,6 +75,7 @@ export function Clients() {
           </div>
         </div>
         {msg && <p className="notice" role="status">{msg}</p>}
+        <ClientProfile clientId={selected.user_id} name={selected.first_name} unit={selected.unit} />
         <Assign client={selected} onDone={setMsg} />
         <Progress unit={selected.unit} base={`/coach/clients/${selected.user_id}`} who={selected.first_name} />
       </section>
@@ -85,7 +88,7 @@ export function Clients() {
       {msg && <p className="notice" role="status">{msg}</p>}
       {err && <p className="notice" role="alert">{err}</p>}
       {clients && clients.length === 0 && (
-        <Empty icon="clients" title="No clients yet">Send an invite link. Once they accept, you see their workouts and progress, as far as they allow.</Empty>
+        <Empty icon="clients" title="No clients yet">Find someone who already uses LiftLink, or send an invite link through Telegram. Once they accept, you see their profile, workouts and progress, as far as they allow.</Empty>
       )}
       {clients && clients.length > 0 && (
         <ul className="list">
@@ -104,7 +107,10 @@ export function Clients() {
           ))}
         </ul>
       )}
-      <button className="primary" onClick={invite}>Invite a client</button>
+      <FindClients />
+      <h2>Invite with a link</h2>
+      <p className="muted">For people who are not on LiftLink yet, send an invitation through Telegram.</p>
+      <button className="secondary" onClick={invite}>Invite through Telegram</button>
     </section>
   );
 }

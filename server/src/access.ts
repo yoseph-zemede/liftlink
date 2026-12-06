@@ -8,7 +8,7 @@ export class HttpError extends Error {
   }
 }
 
-export type Scope = 'workouts' | 'body' | 'photos';
+export type Scope = 'workouts' | 'body' | 'photos' | 'profile';
 
 /** The active coaching link for this trainer and trainee, or null. */
 export async function activeLink(db: Db, trainerId: string, traineeId: string) {

@@ -4,10 +4,12 @@ import { STANDARD_PLATES, type Unit } from './plates';
 import { loadPlates, savePlates, type PlateSetup } from './store';
 import { DataTools } from './DataTools';
 import { Trainers } from './Trainers';
+import { MemberProfileCard } from './MemberProfile';
+import { CoachProfileCard } from './CoachProfile';
 import { Avatar, PageHead } from './ui';
 import type { Me, User } from './types';
 
-export function Settings({ me, onUser }: { me: Me; onUser: (u: User) => void }) {
+export function Settings({ me, onUser, onRefresh }: { me: Me; onUser: (u: User) => void; onRefresh: () => void }) {
   const user = me.user;
   const unit = user.unit;
   const [editing, setEditing] = useState(false);
@@ -79,6 +81,10 @@ export function Settings({ me, onUser }: { me: Me; onUser: (u: User) => void }) 
         )}
       </div>
 
+      <MemberProfileCard unit={unit} onSaved={onRefresh} />
+
+      {user.is_trainer && <CoachProfileCard userId={user.id} name={user.first_name} />}
+
       {user.is_trainer ? (
         <div className="card">
           <h3>Trainer account</h3>
@@ -93,6 +99,15 @@ export function Settings({ me, onUser }: { me: Me; onUser: (u: User) => void }) 
           <button className="primary" disabled={busy} onClick={() => setTrainer(true)}>Become a trainer</button>
         </div>
       )}
+
+      <ul className="list">
+        <li>
+          <label className="switch">
+            <input type="checkbox" checked={user.discoverable} disabled={busy} onChange={(e) => patch({ discoverable: e.target.checked })} />
+            <span className="grow"><strong>Let trainers find me</strong><span className="muted">Trainers can search for your name and invite you. You always choose whether to accept.</span></span>
+          </label>
+        </li>
+      </ul>
 
       <Trainers />
 

@@ -5,7 +5,7 @@ import { fitWithin } from './imagefit';
 interface Photo { id: string; taken_on: string; note: string | null }
 
 /** Loads an image through the authenticated API and exposes it as a temporary object URL. */
-function useAuthedImage(path: string | null) {
+export function useAuthedImage(path: string | null) {
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
     if (!path) return;
@@ -18,7 +18,7 @@ function useAuthedImage(path: string | null) {
 }
 
 /** Re-encodes a picked image as a JPEG no larger than `maxDim`, returned as base64 without the data: prefix. */
-async function toJpegBase64(file: Blob, maxDim: number, quality: number): Promise<string> {
+export async function toJpegBase64(file: Blob, maxDim: number, quality: number): Promise<string> {
   const bitmap = await createImageBitmap(file); // applies the camera's rotation
   const { width, height } = fitWithin(bitmap.width, bitmap.height, maxDim);
   const canvas = document.createElement('canvas');

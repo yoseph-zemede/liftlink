@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { api } from './api';
 import { Picker, type Exercise } from './Picker';
 import { Empty, PageHead } from './ui';
+import { ExerciseBrowser } from './Library';
 import type { Routine, SetType } from './draft';
 
 const DAYS: [number, string][] = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [0, 'Sun']];
@@ -134,12 +135,13 @@ export function Editor({ initial, onClose }: { initial: Editing; onClose: (saved
   );
 }
 
-export function Plan() {
+function RoutinesView({ onEditing }: { onEditing: (editing: boolean) => void }) {
   const [routines, setRoutines] = useState<Routine[] | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [err, setErr] = useState('');
   const load = () => api<Routine[]>('/routines').then(setRoutines).catch((e: Error) => setErr(e.message));
   useEffect(() => { void load(); }, []);
+  useEffect(() => { onEditing(Boolean(editing)); }, [editing]);
 
   async function remove(r: Routine) {
     if (!confirm(`Delete “${r.name}”? Past workouts stay in your history.`)) return;
@@ -150,7 +152,6 @@ export function Plan() {
   if (editing) return <Editor initial={editing} onClose={(saved) => { setEditing(null); if (saved) void load(); }} />;
   return (
     <section>
-      <PageHead title="Plan" sub="Routines you train with" />
       {err && <p className="notice" role="alert">{err}</p>}
       {routines && routines.length === 0 && (
         <Empty icon="plan" title="No routines yet">Build one and it appears on the Train tab, prefilled from your last session.</Empty>
@@ -167,6 +168,26 @@ export function Plan() {
         </div>
       ))}
       <button className="primary" onClick={() => setEditing({ id: null, name: '', weekday: null, exercises: [] })}>New routine</button>
+    </section>
+  );
+}
+
+/** Plan: your routines, and the full exercise library with demonstrations and instructions. */
+export function Plan() {
+  const [view, setView] = useState<'routines' | 'library'>('routines');
+  const [editing, setEditing] = useState(false);
+  return (
+    <section>
+      {!editing && (
+        <>
+          <PageHead title="Plan" sub={view === 'routines' ? 'Routines you train with' : 'Learn how to do each exercise'} />
+          <div className="segmented" role="tablist" aria-label="Plan sections">
+            <button role="tab" aria-selected={view === 'routines'} onClick={() => setView('routines')}>Routines</button>
+            <button role="tab" aria-selected={view === 'library'} onClick={() => setView('library')}>Exercises</button>
+          </div>
+        </>
+      )}
+      {view === 'routines' ? <RoutinesView onEditing={setEditing} /> : <ExerciseBrowser />}
     </section>
   );
 }

@@ -1,3 +1,5 @@
+import { categoryFor } from "./exercise-import.js";
+import { GUIDES } from "./starter-guides.js";
 // [name, primary muscles, secondary muscles, equipment, kind, per side]
 const STARTER = [
     ['Barbell Bench Press', ['chest'], ['triceps', 'shoulders'], 'barbell', 'weights', false],
@@ -34,13 +36,26 @@ const STARTER = [
     ['Treadmill Run', ['cardio'], [], 'machine', 'cardio', false],
     ['Rowing Machine', ['cardio'], ['back'], 'machine', 'cardio', false],
 ];
-/** Inserts a small, original starter catalogue when the global catalogue is empty. */
+/**
+ * Inserts a small, original starter catalogue when the global catalogue is empty, then makes sure each starter
+ * exercise has a category, a description and steps. Safe to run on every start: it only fills what is missing.
+ */
 export async function seedExercises(db) {
     const { rows } = await db.query(`SELECT 1 FROM exercises WHERE owner_id IS NULL LIMIT 1`);
-    if (rows.length)
-        return;
-    for (const [name, primary, secondary, equipment, kind, perSide] of STARTER) {
-        await db.query(`INSERT INTO exercises (name, primary_muscles, secondary_muscles, equipment, kind, per_side)
-       VALUES ($1, $2, $3, $4, $5, $6)`, [name, primary, secondary, equipment, kind, perSide]);
+    if (!rows.length) {
+        for (const [name, primary, secondary, equipment, kind, perSide] of STARTER) {
+            await db.query(`INSERT INTO exercises (name, primary_muscles, secondary_muscles, equipment, kind, per_side)
+         VALUES ($1, $2, $3, $4, $5, $6)`, [name, primary, secondary, equipment, kind, perSide]);
+        }
     }
+    const names = STARTER.map(([n]) => n);
+    await db.query(`UPDATE exercises e SET category = COALESCE(e.category, t.category), description = COALESCE(e.description, t.description),
+            steps = CASE WHEN cardinality(e.steps) = 0 THEN ARRAY(SELECT jsonb_array_elements_text(t.steps::jsonb)) ELSE e.steps END
+     FROM unnest($1::text[], $2::text[], $3::text[], $4::text[]) AS t(name, category, description, steps)
+     WHERE e.name = t.name AND e.owner_id IS NULL AND e.source IS NULL`, [
+        names,
+        STARTER.map(([, primary]) => categoryFor(null, primary)),
+        names.map((n) => GUIDES[n]?.[0] ?? null),
+        names.map((n) => JSON.stringify(GUIDES[n]?.[1] ?? [])),
+    ]);
 }

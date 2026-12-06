@@ -175,4 +175,74 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS location text;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS onboarded_at timestamptz;
 -- Anyone who already coaches people is a trainer, so earlier invites keep working.
 UPDATE users SET is_trainer = true WHERE NOT is_trainer AND id IN (SELECT trainer_id FROM coach_links);
+
+-- Exercise library: categories, descriptions, step-by-step instructions and a media file per exercise.
+ALTER TABLE exercises ADD COLUMN IF NOT EXISTS category text;
+ALTER TABLE exercises ADD COLUMN IF NOT EXISTS description text;
+ALTER TABLE exercises ADD COLUMN IF NOT EXISTS steps text[] NOT NULL DEFAULT '{}';
+ALTER TABLE exercises ADD COLUMN IF NOT EXISTS media_path text;
+ALTER TABLE exercises ADD COLUMN IF NOT EXISTS source text;
+ALTER TABLE exercises ADD COLUMN IF NOT EXISTS source_id text;
+CREATE UNIQUE INDEX IF NOT EXISTS exercises_source_idx ON exercises (source, source_id) WHERE source IS NOT NULL;
+CREATE INDEX IF NOT EXISTS exercises_category_idx ON exercises (category);
+
+-- A member's physical profile and goals, which coaches use to plan.
+CREATE TABLE IF NOT EXISTS member_profiles (
+  user_id           uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  birth_date        date,
+  gender            text CHECK (gender IN ('female', 'male', 'other', 'prefer_not')),
+  height_cm         numeric(5,1),
+  target_weight_kg  numeric(5,1),
+  waist_cm          numeric(5,1),
+  chest_cm          numeric(5,1),
+  hips_cm           numeric(5,1),
+  arm_cm            numeric(5,1),
+  thigh_cm          numeric(5,1),
+  body_fat_pct      numeric(4,1),
+  goals             text[] NOT NULL DEFAULT '{}',
+  goal_notes        text,
+  experience        text CHECK (experience IN ('beginner', 'intermediate', 'advanced')),
+  days_per_week     smallint CHECK (days_per_week BETWEEN 1 AND 7),
+  limitations       text,
+  updated_at        timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE coach_links ADD COLUMN IF NOT EXISTS can_view_profile boolean NOT NULL DEFAULT true;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS discoverable boolean NOT NULL DEFAULT true;
+
+-- Direct invitations from a coach to a registered customer, which the customer accepts or declines.
+ALTER TABLE coach_links ADD COLUMN IF NOT EXISTS invited_at timestamptz;
+ALTER TABLE coach_links ADD COLUMN IF NOT EXISTS responded_at timestamptz;
+ALTER TABLE coach_links DROP CONSTRAINT IF EXISTS coach_links_status_check;
+ALTER TABLE coach_links ADD CONSTRAINT coach_links_status_check CHECK (status IN ('pending', 'invited', 'active', 'declined', 'ended'));
+
+-- Coach profiles and client reviews. One review per client per coach; the server checks they were a real client.
+CREATE TABLE IF NOT EXISTS coach_profiles (
+  user_id            uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  full_name          text,
+  bio                text,
+  specializations    text[] NOT NULL DEFAULT '{}',
+  expertise          text[] NOT NULL DEFAULT '{}',
+  qualifications     jsonb NOT NULL DEFAULT '[]',
+  years_experience   smallint,
+  approach           text,
+  languages          text[] NOT NULL DEFAULT '{}',
+  formats            text[] NOT NULL DEFAULT '{}',
+  availability       text,
+  photo              bytea,
+  photo_updated_at   timestamptz,
+  updated_at         timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS coach_reviews (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  coach_id    uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  client_id   uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  rating      smallint NOT NULL CHECK (rating BETWEEN 1 AND 5),
+  body        text CHECK (body IS NULL OR length(body) <= 1000),
+  anonymous   boolean NOT NULL DEFAULT false,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  updated_at  timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (coach_id, client_id),
+  CHECK (coach_id <> client_id)
+);
+CREATE INDEX IF NOT EXISTS coach_reviews_coach_idx ON coach_reviews (coach_id, created_at DESC);
 `;

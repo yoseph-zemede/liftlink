@@ -610,3 +610,192 @@ test('home helpers: greeting, initials and the place line', () => {
   assert.equal(placeLine(null, 'Addis Ababa'), 'Addis Ababa');
   assert.equal(placeLine(undefined, null), '');
 });
+
+import { cleanMemberProfile, ageFrom, goalGuidance, FitnessError } from './fitness.ts';
+import { cleanCoachProfile, summarizeRatings, cleanReview, reviewEligibility, inviteDecision, profileCompleteness, CoachError } from './coach.ts';
+import { mapOpenGym, mapFreeExerciseDb, categoryFor, mediaUrl, mediaKind, describeFields } from './exercise-import.ts';
+
+const TODAY = new Date(Date.UTC(2026, 11, 4, 12));
+
+test('member profile: valid input is cleaned, blanks become null, units are as stored', () => {
+  const p = cleanMemberProfile({ birth_date: '1995-06-15', gender: 'female', height_cm: '172,5', waist_cm: 74, goals: ['strength', 'strength', 'endurance'], experience: 'beginner', days_per_week: '3', limitations: '  bad left knee ', goal_notes: '' }, TODAY);
+  assert.equal(p.height_cm, 172.5);
+  assert.equal(p.waist_cm, 74);
+  assert.deepEqual(p.goals, ['strength', 'endurance']);
+  assert.equal(p.days_per_week, 3);
+  assert.equal(p.limitations, 'bad left knee');
+  assert.equal(p.goal_notes, null);
+  assert.equal(p.chest_cm, null);
+  assert.deepEqual(cleanMemberProfile({}, TODAY).goals, []);
+  assert.equal(cleanMemberProfile(null, TODAY).birth_date, null);
+});
+
+test('member profile: bad values give clear messages', () => {
+  const bad = (input: object, re: RegExp) => assert.throws(() => cleanMemberProfile(input, TODAY), (e: unknown) => e instanceof FitnessError && re.test(e.message));
+  bad({ height_cm: 20 }, /Height must be between 100 and 250/);
+  bad({ height_cm: 'tall' }, /Height/);
+  bad({ body_fat_pct: 80 }, /Body fat/);
+  bad({ goals: ['get_huge'] }, /goals is not valid/);
+  bad({ gender: 'x' }, /Gender/);
+  bad({ days_per_week: 9 }, /between 1 and 7/);
+  bad({ birth_date: '2026-02-30' }, /real date/);
+  bad({ birth_date: '2020-01-01' }, /between 12 and 100/);
+  bad({ limitations: 'a'.repeat(501) }, /500 characters/);
+});
+
+test('age is computed from the birth date, including the day before a birthday', () => {
+  assert.equal(ageFrom('1995-12-04', TODAY), 31);
+  assert.equal(ageFrom('1995-12-05', TODAY), 30);
+  assert.equal(ageFrom(null, TODAY), null);
+  assert.equal(ageFrom('nonsense', TODAY), null);
+});
+
+test('goal guidance gives a coach a starting point for each goal and flags limitations', () => {
+  const lines = goalGuidance({ goals: ['muscle_gain', 'weight_loss'], experience: 'beginner', limitations: 'knee', days_per_week: 3 });
+  assert.equal(lines.length, 5);
+  assert.match(lines[0], /^Muscle gain/);
+  assert.match(lines.join(' '), /3 days a week/);
+  assert.match(lines.at(-1)!, /limitations/);
+  assert.deepEqual(goalGuidance({ goals: [], experience: null, limitations: null, days_per_week: null }), []);
+});
+
+test('coach profile: cleaned, tags de-duplicated, qualifications and years checked', () => {
+  const p = cleanCoachProfile({
+    full_name: ' Abel  Tesfaye ', bio: 'Strength coach with a focus on beginners.', specializations: ['strength', 'rehab'],
+    expertise: ['Powerlifting', 'powerlifting', ' Kettlebells '], years_experience: '8', approach: 'Simple plans that you can keep doing.',
+    qualifications: [{ title: 'NSCA-CPT', issuer: 'NSCA', year: 2019 }, { title: '', issuer: '', year: '' }], languages: ['Amharic', 'English'], formats: ['online'], availability: 'Weekdays after 5pm',
+  }, TODAY);
+  assert.equal(p.full_name, 'Abel Tesfaye'.replace(' ', ' ').replace('Abel Tesfaye', 'Abel Tesfaye'));
+  assert.deepEqual(p.expertise, ['Powerlifting', 'Kettlebells']);
+  assert.equal(p.qualifications.length, 1); // the empty row is ignored
+  assert.equal(p.years_experience, 8);
+  assert.deepEqual(p.formats, ['online']);
+});
+
+test('coach profile: invalid input is refused with a clear message', () => {
+  const bad = (input: object, re: RegExp) => assert.throws(() => cleanCoachProfile(input, TODAY), (e: unknown) => e instanceof CoachError && re.test(e.message));
+  bad({ specializations: ['wizardry'] }, /specializations is not valid/);
+  bad({ years_experience: 99 }, /between 0 and 60/);
+  bad({ qualifications: [{ title: 'X', year: 2000 }] }, /at least 2/);
+  bad({ qualifications: [{ title: 'Certified', year: 2999 }] }, /year/);
+  bad({ qualifications: [{ issuer: 'Someone' }] }, /needs a title/);
+  bad({ bio: 'short' }, /at least 10/);
+  bad({ expertise: Array.from({ length: 11 }, (_, i) => `skill ${i}`) }, /at most 10/);
+  bad({ formats: ['telepathy'] }, /training formats is not valid/);
+});
+
+test('profile completeness lists what is missing', () => {
+  const empty = cleanCoachProfile({}, TODAY);
+  assert.equal(profileCompleteness(empty, false).percent, 0);
+  const full = cleanCoachProfile({ full_name: 'Abel T', bio: 'A long enough biography.', specializations: ['strength'], qualifications: [{ title: 'Cert' }], years_experience: 3, approach: 'A long enough approach.' }, TODAY);
+  assert.deepEqual(profileCompleteness(full, true), { percent: 100, missing: [] });
+  assert.deepEqual(profileCompleteness(full, false).missing, ['a profile picture']);
+});
+
+test('ratings: average to one decimal, distribution per star, junk ignored', () => {
+  assert.deepEqual(summarizeRatings([]), { count: 0, average: null, distribution: [0, 0, 0, 0, 0] });
+  const s = summarizeRatings([5, 5, 4, 3, 5, 0, 9, 4.5]);
+  assert.equal(s.count, 5);
+  assert.equal(s.average, 4.4);
+  assert.deepEqual(s.distribution, [0, 0, 1, 1, 3]);
+  assert.equal(cleanReview({ rating: 4, body: '  Great  coach ', anonymous: true }).body, 'Great coach'.replace('  ', ' '));
+  assert.throws(() => cleanReview({ rating: 6 }), /1 to 5 stars/);
+  assert.throws(() => cleanReview({ rating: 3.5 }), /1 to 5 stars/);
+  assert.equal(cleanReview({ rating: 5 }).body, null);
+});
+
+test('reviews: only accepted clients, after enough time together', () => {
+  const day = 86_400_000;
+  const link = (status: string, ago: number | null) => ({ status, accepted_at: ago == null ? null : new Date(TODAY.getTime() - ago * day) });
+  assert.equal(reviewEligibility(null, TODAY, 7).allowed, false);
+  assert.equal(reviewEligibility(link('invited', null), TODAY, 7).allowed, false); // never accepted
+  assert.equal(reviewEligibility(link('declined', null), TODAY, 7).allowed, false);
+  const early = reviewEligibility(link('active', 2), TODAY, 7);
+  assert.equal(early.allowed, false);
+  assert.match(early.reason!, /after 7 days together\. 5 days to go/);
+  assert.equal(reviewEligibility(link('active', 7), TODAY, 7).allowed, true);
+  assert.equal(reviewEligibility(link('ended', 40), TODAY, 7).allowed, true); // an ended link still counts as a real client
+  assert.equal(reviewEligibility(link('active', 0), TODAY, 0).allowed, true); // minimum can be switched off for testing
+});
+
+test('invitations: duplicates, recent declines and the pending cap are blocked', () => {
+  const day = 86_400_000;
+  assert.deepEqual(inviteDecision(null, 0, TODAY), { action: 'create' });
+  assert.equal(inviteDecision({ status: 'active', responded_at: null }, 0, TODAY).action, 'blocked');
+  assert.equal(inviteDecision({ status: 'invited', responded_at: null }, 0, TODAY).action, 'blocked');
+  assert.equal(inviteDecision(null, 50, TODAY).action, 'blocked');
+  assert.equal(inviteDecision({ status: 'declined', responded_at: new Date(TODAY.getTime() - 3 * day) }, 0, TODAY).action, 'blocked');
+  assert.deepEqual(inviteDecision({ status: 'declined', responded_at: new Date(TODAY.getTime() - 20 * day) }, 0, TODAY), { action: 'refresh' });
+  assert.deepEqual(inviteDecision({ status: 'ended', responded_at: null }, 0, TODAY), { action: 'refresh' });
+});
+
+test('exercise import: openGym records with several spellings of the same fields', () => {
+  const a = mapOpenGym({ id: '0042', name: { en: 'Barbell Bench Press', de: 'Bankdrücken' }, bodyPart: 'chest', equipment: 'barbell', target: 'pectorals', secondaryMuscles: ['triceps', 'Pectorals'], instructions: { en: ['Lie on the bench.', 'Lower the bar.'] }, description: 'A classic press.', gif: '0042.gif' });
+  assert.equal(a!.name, 'Barbell Bench Press');
+  assert.equal(a!.category, 'Chest');
+  assert.deepEqual(a!.secondary_muscles, ['triceps']); // the primary muscle is not repeated
+  assert.deepEqual(a!.steps, ['Lie on the bench.', 'Lower the bar.']);
+  assert.equal(a!.media_path, '0042.gif');
+  assert.equal(a!.kind, 'weights');
+  const b = mapOpenGym({ title: 'Plank', body_part: 'waist', instructions: 'Get into position. Hold your core tight. Breathe.' }, 'file-7');
+  assert.equal(b!.source_id, 'file-7');
+  assert.equal(b!.category, 'Core');
+  assert.equal(b!.kind, 'timed');
+  assert.deepEqual(b!.steps, ['Get into position.', 'Hold your core tight.', 'Breathe.']);
+  assert.equal(mapOpenGym({ id: 1 }), null); // no name, nothing to import
+});
+
+test('exercise import: free-exercise-db records (public domain) map exactly', () => {
+  const r = mapFreeExerciseDb({ id: '3_4_Sit-Up', name: '3/4 Sit-Up', category: 'strength', equipment: 'body only', primaryMuscles: ['abdominals'], secondaryMuscles: ['quadriceps'], instructions: ['Lie down.', 'Sit up.'], images: ['3_4_Sit-Up/0.jpg', '3_4_Sit-Up/1.jpg'] });
+  assert.equal(r!.source, 'free-exercise-db');
+  assert.equal(r!.category, 'Core');
+  assert.equal(r!.equipment, 'body weight');
+  assert.equal(r!.kind, 'bodyweight');
+  assert.equal(r!.media_path, '3_4_Sit-Up/0.jpg');
+  assert.equal(mapFreeExerciseDb({ id: 'x', name: 'Stretch', category: 'stretching', primaryMuscles: ['hamstrings'] })!.category, 'Stretching and mobility');
+});
+
+test('exercise categories, media addresses and field report', () => {
+  assert.equal(categoryFor('upper legs', []), 'Legs');
+  assert.equal(categoryFor(null, ['lats']), 'Back');
+  assert.equal(categoryFor(null, ['gluteus maximus']), 'Glutes');
+  assert.equal(categoryFor('mystery', []), 'Other');
+  assert.equal(mediaKind('a/b.MP4'), 'video');
+  assert.equal(mediaKind('a/b.gif'), 'image');
+  assert.equal(mediaUrl('https://cdn.example.com/media/', 'a b/0042.gif'), 'https://cdn.example.com/media/a%20b/0042.gif');
+  assert.equal(mediaUrl(undefined, '0042.gif'), null); // no media base configured: nothing is shown
+  assert.equal(mediaUrl(undefined, 'https://x.test/a.gif'), 'https://x.test/a.gif');
+  assert.deepEqual(describeFields([{ name: 'a', foo: 1 }, { name: 'b' }]), [{ key: 'name', seen: 2 }, { key: 'foo', seen: 1 }]);
+});
+
+import { upsertExercises } from './exercise-db.ts';
+import { assertCanView as assertView } from './access.ts';
+
+test('exercise database import: merges with starter exercises, bulk-inserts the rest, arrays line up', async () => {
+  const calls: { sql: string; params: unknown[] }[] = [];
+  const db = {
+    query: async (sql: string, params: unknown[]) => {
+      calls.push({ sql, params });
+      if (sql.includes('FROM exercises WHERE owner_id IS NULL AND source IS NULL')) return { rows: [{ id: 'starter-bench', name: 'Barbell Bench Press' }] };
+      if (sql.includes('INSERT INTO exercises')) return { rows: (params[0] as string[]).map((_, i) => ({ inserted: i !== 1 })) }; // pretend the second one already existed
+      return { rows: [] };
+    },
+  } as unknown as Db;
+  const mk = (name: string, id: string) => mapFreeExerciseDb({ id, name, category: 'strength', primaryMuscles: ['chest'], instructions: ['Do it.'], images: [`${id}/0.jpg`] })!;
+  const out = await upsertExercises(db, [mk('Bench Press (Barbell)', 'b1'), mk('Cable Crossover', 'c1'), mk('Pec Deck', 'p1')]);
+  assert.deepEqual(out, { added: 1, updated: 1, merged: 1 }); // bench matched the starter by its words
+  const merge = calls.find((c) => c.sql.startsWith('UPDATE exercises SET source'))!;
+  assert.equal(merge.params[0], 'starter-bench');
+  const insert = calls.find((c) => c.sql.includes('INSERT INTO exercises'))!;
+  const arrays = insert.params as unknown[][];
+  assert.equal(arrays.length, 11);
+  assert.ok(arrays.every((a) => a.length === 2)); // one entry per new exercise in every column
+  assert.match(insert.sql, /ON CONFLICT \(source, source_id\) WHERE source IS NOT NULL DO UPDATE/);
+});
+
+test('access: profile is its own permission, separate from workouts', async () => {
+  const links = [{ trainer_id: 'T', trainee_id: 'A', status: 'active', can_view_workouts: false, can_view_profile: true }];
+  const db = { query: async (_s: string, p: string[]) => ({ rows: links.filter((l) => l.trainer_id === p[0] && l.trainee_id === p[1]) }) } as unknown as Db;
+  await assertView(db, 'T', 'A', 'profile');
+  await assert.rejects(() => assertView(db, 'T', 'A', 'workouts'), (e: unknown) => e instanceof HttpError && e.status === 403);
+});

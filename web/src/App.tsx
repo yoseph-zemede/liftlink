@@ -6,7 +6,8 @@ import { Progress } from './Progress';
 import { Clients } from './Clients';
 import { Settings } from './Settings';
 import { Onboarding } from './Onboarding';
-import { Icon, PageHead, type IconName } from './ui';
+import { InvitationInbox } from './Invitations';
+import { Boundary, Icon, PageHead, type IconName } from './ui';
 import type { Me, User } from './types';
 
 type Tab = 'train' | 'plan' | 'progress' | 'clients' | 'settings';
@@ -77,6 +78,7 @@ export function App() {
   return (
     <>
       <main>
+        <Boundary key={tab}>
         {banner && (
           <div className="notice" role="status">
             <p>{banner}</p>
@@ -86,11 +88,19 @@ export function App() {
             </div>
           </div>
         )}
+        {me.invitations > 0 && (tab === 'train' || tab === 'settings') && <InvitationInbox onChange={() => void refresh()} />}
+        {tab === 'train' && !me.has_profile && !me.user.is_trainer && (
+          <div className="notice" role="status">
+            <p><strong>Tell us about your goals.</strong> A coach can plan better when they know your goals and measurements.</p>
+            <button className="ghost fit" onClick={() => setTab('settings')}>Add your details</button>
+          </div>
+        )}
         {tab === 'train' && <Workout user={me.user} />}
         {tab === 'plan' && <Plan />}
         {tab === 'progress' && <Progress unit={me.user.unit} />}
         {tab === 'clients' && me.user.is_trainer && <Clients />}
-        {tab === 'settings' && <Settings me={me} onUser={setUser} />}
+        {tab === 'settings' && <Settings me={me} onUser={setUser} onRefresh={() => void refresh()} />}
+        </Boundary>
       </main>
       <nav aria-label="Main">
         {tabs.map(([key, label, icon]) => (

@@ -58,3 +58,9 @@ const round1 = (n: number) => Math.round(n * 10) / 10;
 /** Body weight is stored in kilograms; show it in the person's unit. */
 export const kgToUnit = (unit: Unit, kg: number) => (unit === 'lb' ? round1(kg * LB_PER_KG) : round1(kg));
 export const unitToKg = (unit: Unit, value: number) => Math.round((unit === 'lb' ? value / LB_PER_KG : value) * 100) / 100;
+
+const CM_PER_IN = 2.54;
+/** Body measurements are stored in centimetres; people who use pounds see and type inches. */
+export const cmToUnit = (unit: Unit, cm: number) => (unit === 'lb' ? Math.round((cm / CM_PER_IN) * 10) / 10 : Math.round(cm * 10) / 10);
+export const unitToCm = (unit: Unit, value: number) => Math.round((unit === 'lb' ? value * CM_PER_IN : value) * 10) / 10;
+export const lengthLabel = (unit: Unit) => (unit === 'lb' ? 'in' : 'cm');
