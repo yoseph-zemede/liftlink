@@ -127,12 +127,18 @@ interface PaymentRecord {
   currency: string;
   interval_unit: IntervalUnit;
   interval_count: number;
-  status: 'pending' | 'paid' | 'failed';
+  status: 'pending' | 'pending_review' | 'paid' | 'failed' | 'rejected';
 }
 
-async function grantSubscriptionInTx(
+export async function grantSubscriptionInTx(
   txRef: string,
-  meta: { upstreamRef: string | null; method: string | null; externalRef?: string | null },
+  meta: {
+    upstreamRef: string | null;
+    method: string | null;
+    externalRef?: string | null;
+    reviewNote?: string | null;
+    reviewedBy?: string | null;
+  },
 ) {
   await tx(async (c) => {
     const locked = (
@@ -151,9 +157,12 @@ async function grantSubscriptionInTx(
            chapa_ref = COALESCE($2, chapa_ref),
            payment_method = COALESCE($3, payment_method),
            external_ref = COALESCE($4, external_ref),
+           review_note = COALESCE($5, review_note),
+           reviewed_by = COALESCE($6, reviewed_by),
+           reviewed_at = CASE WHEN $6 IS NOT NULL THEN now() ELSE reviewed_at END,
            verified_at = now()
        WHERE id = $1`,
-      [locked.id, meta.upstreamRef, meta.method, meta.externalRef ?? null],
+      [locked.id, meta.upstreamRef, meta.method, meta.externalRef ?? null, meta.reviewNote ?? null, meta.reviewedBy ?? null],
     );
 
     const userRow = (await c.query(`SELECT subscription_expires_at FROM users WHERE id = $1 FOR UPDATE`, [locked.user_id])).rows[0];
@@ -181,14 +190,21 @@ async function applyVerifyEtResult(existing: PaymentRecord, res: VerifyEtResult)
     return { paid: false, status: 'pending' };
   }
   if (!res.verified) {
-    await pool.query(`UPDATE payments SET status = 'failed' WHERE id = $1 AND status = 'pending'`, [existing.id]);
+    await pool.query(
+      `UPDATE payments SET status = 'failed', failure_reason = COALESCE($2, failure_reason) WHERE id = $1 AND status IN ('pending', 'pending_review')`,
+      [existing.id, res.error ?? 'Not verified automatically'],
+    );
     return { paid: false, status: 'failed' };
   }
   if (res.currency && res.currency !== existing.currency.toUpperCase()) {
-    throw new HttpError(400, 'Payment currency mismatch.');
+    const reason = 'Payment currency mismatch.';
+    await pool.query(`UPDATE payments SET status = 'failed', failure_reason = $2 WHERE id = $1`, [existing.id, reason]);
+    return { paid: false, status: 'failed' };
   }
   if (res.amount + 0.01 < Number(existing.amount)) {
-    throw new HttpError(400, `Verified transfer amount (${res.amount} ${res.currency}) is less than the plan price (${existing.amount} ${existing.currency}).`);
+    const reason = `Verified transfer amount (${res.amount} ${res.currency}) is less than the plan price (${existing.amount} ${existing.currency}).`;
+    await pool.query(`UPDATE payments SET status = 'failed', failure_reason = $2 WHERE id = $1`, [existing.id, reason]);
+    return { paid: false, status: 'failed' };
   }
 
   try {
@@ -299,14 +315,14 @@ export function registerBillingRoutes(app: FastifyInstance) {
   app.get('/api/billing/history', async (req) => {
     const { rows } = await pool.query(
       `SELECT id, provider, bank, external_ref, plan_name, tx_ref, amount, currency, interval_unit, interval_count,
-              status, payment_method, verified_at, created_at
+              status, payment_method, failure_reason, review_note, verified_at, reviewed_at, created_at
        FROM payments WHERE user_id = $1 ORDER BY created_at DESC LIMIT 20`,
       [req.user.id],
     );
     return rows;
   });
 
-  // Verify.et bank / mobile money transfer verification
+  // Verify.et bank / mobile money transfer verification (falls back cleanly to manual admin review on failure)
   const bankIds = VERIFY_ET_BANKS.map((b) => b.id) as [VerifyEtBank, ...VerifyEtBank[]];
   app.post('/api/billing/verify-et', async (req) => {
     const b = z.object({
@@ -345,7 +361,8 @@ export function registerBillingRoutes(app: FastifyInstance) {
       )
     ).rows[0] as PaymentRecord;
 
-    let res: VerifyEtResult;
+    let res: VerifyEtResult | null = null;
+    let failureMsg = '';
     try {
       res = await submitVerifyEtVerification({
         apiKey: rt.verify_et_api_key,
@@ -355,13 +372,22 @@ export function registerBillingRoutes(app: FastifyInstance) {
         idempotencyKey: tx_ref,
       });
     } catch (e) {
-      await pool.query(`UPDATE payments SET status = 'failed' WHERE id = $1`, [inserted.id]).catch(() => undefined);
-      throw new HttpError(400, (e as Error).message);
+      failureMsg = (e as Error).message || 'Verify.et could not verify this transaction automatically.';
+      await pool.query(`UPDATE payments SET status = 'failed', failure_reason = $2 WHERE id = $1`, [inserted.id, failureMsg]).catch(() => undefined);
     }
 
-    const applied = await applyVerifyEtResult(inserted, res);
-    if (applied.status === 'failed') {
-      throw new HttpError(400, res.error || 'Could not confirm this transaction. Double-check the bank and reference.');
+    let paid = false;
+    let pending = false;
+    let status = 'failed';
+    if (res) {
+      const applied = await applyVerifyEtResult(inserted, res);
+      paid = applied.paid;
+      status = applied.status;
+      pending = status === 'pending';
+      if (status === 'failed' && !failureMsg) {
+        const stored = (await pool.query(`SELECT failure_reason FROM payments WHERE id = $1`, [inserted.id])).rows[0];
+        failureMsg = (stored?.failure_reason as string | undefined) || res.error || 'Could not confirm this transaction automatically.';
+      }
     }
 
     const userRow = (
@@ -375,12 +401,42 @@ export function registerBillingRoutes(app: FastifyInstance) {
 
     return {
       tx_ref,
-      verification_id: res.verificationId,
-      paid: applied.paid,
-      pending: !applied.paid,
-      status: applied.status,
+      verification_id: res?.verificationId ?? null,
+      paid,
+      pending,
+      failed: status === 'failed',
+      can_request_review: status === 'failed',
+      status,
+      ...(failureMsg ? { error: failureMsg } : {}),
       subscription: evaluateSubscriptionAccess(userRow ?? req.user, policy),
     };
+  });
+
+  // Customer requests manual admin verification when Verify.et fails to auto-verify.
+  app.post('/api/billing/payments/:txRef/manual-review', async (req) => {
+    const { txRef } = z.object({ txRef: z.string().trim().min(6).max(120) }).parse(req.params);
+    const b = z.object({ note: z.string().trim().max(300).optional() }).parse(req.body ?? {});
+
+    const existing = (
+      await pool.query(
+        `SELECT id, user_id, status FROM payments WHERE tx_ref = $1`,
+        [txRef],
+      )
+    ).rows[0] as { id: string; user_id: string; status: string } | undefined;
+
+    if (!existing) throw new HttpError(404, 'Payment not found.');
+    if (existing.user_id !== req.user.id) throw new HttpError(403, 'Not your payment.');
+    if (existing.status === 'paid') throw new HttpError(400, 'This payment is already verified.');
+    if (existing.status === 'rejected') throw new HttpError(400, 'This payment was rejected by an administrator.');
+
+    await pool.query(
+      `UPDATE payments
+       SET status = 'pending_review',
+           review_note = COALESCE($2, review_note)
+       WHERE id = $1`,
+      [existing.id, b.note || null],
+    );
+    return { ok: true, tx_ref: txRef, status: 'pending_review' };
   });
 
   // Chapa hosted checkout initialization

@@ -50,8 +50,12 @@ interface PaymentRow {
   tx_ref: string;
   amount: number;
   currency: string;
-  status: 'pending' | 'paid' | 'failed';
+  status: 'pending' | 'pending_review' | 'paid' | 'failed' | 'rejected';
   payment_method: string | null;
+  failure_reason?: string | null;
+  review_note?: string | null;
+  reviewed_by_email?: string | null;
+  reviewed_at?: string | null;
   verified_at: string | null;
   created_at: string;
 }
@@ -60,7 +64,7 @@ interface BillingResponse {
   settings: BillingSettingsState;
   plans: SubPlan[];
   payments: PaymentRow[];
-  metrics: { paid_subscribers: number; paid_transactions: number; total_revenue: number };
+  metrics: { paid_subscribers: number; paid_transactions: number; pending_reviews?: number; total_revenue: number };
 }
 
 const fmtInterval = (count: number, unit: 'day' | 'month' | 'year') =>
@@ -92,11 +96,13 @@ export function BillingAdminPanel({ tick, actor }: { tick: number; actor: AdminU
   const [encKey, setEncKey] = useState('');
   const [hookSecret, setHookSecret] = useState('');
 
-  // Plan modal state
+  // Plan modal & payment review state
   const [editing, setEditing] = useState<{
     id?: string; name: string; description: string; price: string; currency: 'ETB' | 'USD';
     interval_unit: 'day' | 'month' | 'year'; interval_count: string; badge: string; featuresText: string; active: boolean; sort_order: string;
   } | null>(null);
+  const [txFilter, setTxFilter] = useState<'all' | 'review' | 'paid' | 'rejected'>('all');
+  const [reviewModal, setReviewModal] = useState<{ pay: PaymentRow; decision: 'approve' | 'reject'; note: string } | null>(null);
 
   const load = () => adminApi<BillingResponse>('/billing').then((res) => {
     setData(res);
@@ -229,11 +235,36 @@ export function BillingAdminPanel({ tick, actor }: { tick: number; actor: AdminU
     finally { setBusy(false); }
   }
 
+  async function submitReview(e: React.FormEvent) {
+    e.preventDefault();
+    if (!reviewModal) return;
+    setBusy(true); setErr(''); setMsg('');
+    try {
+      await adminApi(`/billing/payments/${encodeURIComponent(reviewModal.pay.tx_ref)}/review`, {
+        method: 'POST',
+        body: { decision: reviewModal.decision, note: reviewModal.note.trim() || undefined },
+      });
+      setMsg(reviewModal.decision === 'approve'
+        ? `Approved payment ${reviewModal.pay.external_ref || reviewModal.pay.tx_ref} — customer subscription activated.`
+        : `Rejected payment ${reviewModal.pay.external_ref || reviewModal.pay.tx_ref}.`);
+      setReviewModal(null);
+      await load();
+    } catch (ex) { setErr((ex as Error).message); }
+    finally { setBusy(false); }
+  }
+
   if (!data) return err ? <p className="adm-notice err">{err}</p> : <p className="adm-muted">Loading billing settings…</p>;
 
   const s = data.settings;
   const chapaWebhookUrl = `${window.location.origin}/api/webhooks/chapa`;
   const vetWebhookUrl = `${window.location.origin}/api/webhooks/verify-et`;
+  const needsReviewCount = data.metrics.pending_reviews ?? data.payments.filter((p) => p.status === 'pending_review' || p.status === 'failed').length;
+  const visiblePayments = data.payments.filter((p) => {
+    if (txFilter === 'review') return p.status === 'pending_review' || p.status === 'failed' || p.status === 'pending';
+    if (txFilter === 'paid') return p.status === 'paid';
+    if (txFilter === 'rejected') return p.status === 'rejected' || p.status === 'failed';
+    return true;
+  });
 
   return (
     <>
@@ -244,6 +275,10 @@ export function BillingAdminPanel({ tick, actor }: { tick: number; actor: AdminU
         <div className="adm-kpi"><strong>{Number(data.metrics.total_revenue).toLocaleString()}</strong><span>Revenue collected</span></div>
         <div className="adm-kpi"><strong>{data.metrics.paid_transactions}</strong><span>Verified payments</span></div>
         <div className="adm-kpi"><strong>{data.metrics.paid_subscribers}</strong><span>Active paid subscribers</span></div>
+        <div className="adm-kpi">
+          <strong style={needsReviewCount > 0 ? { color: 'var(--warn)' } : undefined}>{needsReviewCount}</strong>
+          <span>Needs manual review</span>
+        </div>
         <div className="adm-kpi"><strong>{s.trial_days} days</strong><span>New-user free trial</span></div>
         <div className="adm-kpi">
           <strong>
@@ -480,42 +515,129 @@ export function BillingAdminPanel({ tick, actor }: { tick: number; actor: AdminU
       </div>
 
       <div className="adm-card">
-        <h3>Recent Transactions ({data.payments.length})</h3>
-        {data.payments.length === 0 ? <p className="adm-muted">No checkout attempts recorded yet.</p> : (
+        <div className="adm-toolbar" style={{ marginBottom: 12 }}>
+          <h3 style={{ margin: 0 }}>Transactions & Manual Review ({visiblePayments.length})</h3>
+          <div className="adm-filters">
+            {([
+              ['all', 'All'],
+              ['review', `Needs review (${needsReviewCount})`],
+              ['paid', 'Paid'],
+              ['rejected', 'Rejected / Failed'],
+            ] as const).map(([k, label]) => (
+              <button key={k} className={`adm-pill${txFilter === k ? ' on' : ''}`} onClick={() => setTxFilter(k)}>{label}</button>
+            ))}
+          </div>
+        </div>
+        {visiblePayments.length === 0 ? <p className="adm-muted">No matching transactions.</p> : (
           <div className="adm-table-wrap">
             <table className="adm-table">
-              <thead><tr><th>Customer</th><th>Plan</th><th>Gateway / Bank</th><th>Amount</th><th>Status</th><th>Reference</th><th>Date</th><th /></tr></thead>
+              <thead><tr><th>Customer</th><th>Plan</th><th>Gateway / Bank</th><th>Amount</th><th>Status & Notes</th><th>Reference</th><th>Date</th><th /></tr></thead>
               <tbody>
-                {data.payments.map((pay) => (
-                  <tr key={pay.id}>
-                    <td>
-                      <strong>{pay.user_name ?? 'User'}</strong>
-                      {pay.username && <div className="adm-muted">@{pay.username}</div>}
-                    </td>
-                    <td>{pay.plan_name}</td>
-                    <td>
-                      <span className="adm-badge">{pay.provider === 'verify_et' ? `Verify.et${pay.bank ? ` (${pay.bank})` : ''}` : 'Chapa'}</span>
-                    </td>
-                    <td><strong>{Number(pay.amount).toLocaleString()} {pay.currency}</strong></td>
-                    <td>
-                      <span className={`adm-badge ${pay.status === 'paid' ? 'ok' : pay.status === 'failed' ? 'danger' : 'warn'}`}>
-                        {pay.status}
-                      </span>
-                    </td>
-                    <td className="adm-mono">{pay.external_ref || pay.tx_ref}</td>
-                    <td style={{ whiteSpace: 'nowrap' }}>{fmtDateTime(pay.verified_at || pay.created_at)}</td>
-                    <td>
-                      {canManage && pay.status === 'pending' && (
-                        <button className="adm-btn adm-btn-soft" disabled={busy} onClick={() => verifyPayment(pay.tx_ref)}>Verify</button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                {visiblePayments.map((pay) => {
+                  const statusTone = pay.status === 'paid'
+                    ? 'ok'
+                    : pay.status === 'failed' || pay.status === 'rejected'
+                      ? 'danger'
+                      : 'warn';
+                  const statusLabel = pay.status === 'pending_review' ? 'Pending review' : pay.status;
+                  return (
+                    <tr key={pay.id}>
+                      <td>
+                        <strong>{pay.user_name ?? 'User'}</strong>
+                        {pay.username && <div className="adm-muted">@{pay.username}</div>}
+                      </td>
+                      <td>{pay.plan_name}</td>
+                      <td>
+                        <span className="adm-badge">{pay.provider === 'verify_et' ? `Verify.et${pay.bank ? ` (${pay.bank})` : ''}` : 'Chapa'}</span>
+                      </td>
+                      <td><strong>{Number(pay.amount).toLocaleString()} {pay.currency}</strong></td>
+                      <td>
+                        <span className={`adm-badge ${statusTone}`}>{statusLabel}</span>
+                        {pay.failure_reason && <div className="adm-muted" style={{ fontSize: 12, marginTop: 4 }}>{pay.failure_reason}</div>}
+                        {pay.review_note && <div style={{ fontSize: 12, marginTop: 3 }}>Note: {pay.review_note}</div>}
+                        {pay.reviewed_by_email && <div className="adm-muted" style={{ fontSize: 11.5 }}>Reviewed by {pay.reviewed_by_email}</div>}
+                      </td>
+                      <td className="adm-mono">{pay.external_ref || pay.tx_ref}</td>
+                      <td style={{ whiteSpace: 'nowrap' }}>{fmtDateTime(pay.reviewed_at || pay.verified_at || pay.created_at)}</td>
+                      <td style={{ whiteSpace: 'nowrap' }}>
+                        {canManage && pay.status !== 'paid' && (
+                          <div className="adm-actions">
+                            {(pay.status === 'pending' || pay.status === 'pending_review' || pay.status === 'failed') && (
+                              <button className="adm-btn adm-btn-ghost" disabled={busy} onClick={() => verifyPayment(pay.tx_ref)}>
+                                Retry
+                              </button>
+                            )}
+                            <button
+                              className="adm-btn adm-btn-soft"
+                              disabled={busy}
+                              onClick={() => setReviewModal({ pay, decision: 'approve', note: '' })}
+                            >
+                              Approve
+                            </button>
+                            {pay.status !== 'rejected' && (
+                              <button
+                                className="adm-btn adm-btn-danger"
+                                disabled={busy}
+                                onClick={() => setReviewModal({ pay, decision: 'reject', note: '' })}
+                              >
+                                Reject
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
       </div>
+
+      {reviewModal && (
+        <div className="adm-modal-backdrop" role="dialog" aria-label="Manual payment verification">
+          <form className="adm-modal" onSubmit={submitReview}>
+            <div className="adm-toolbar" style={{ marginBottom: 12 }}>
+              <h3 style={{ margin: 0 }}>
+                {reviewModal.decision === 'approve' ? 'Manually Approve Payment' : 'Reject Payment'}
+              </h3>
+              <button type="button" className="adm-btn adm-btn-ghost" onClick={() => setReviewModal(null)}>Close</button>
+            </div>
+            <p className="adm-muted" style={{ marginTop: 0 }}>
+              Customer: <strong>{reviewModal.pay.user_name ?? 'User'}</strong> · Plan: <strong>{reviewModal.pay.plan_name}</strong> ({Number(reviewModal.pay.amount).toLocaleString()} {reviewModal.pay.currency})
+            </p>
+            <p className="adm-muted">
+              Method: <strong>{reviewModal.pay.provider === 'verify_et' ? `Verify.et (${reviewModal.pay.bank ?? 'bank'})` : 'Chapa'}</strong><br />
+              Reference: <code className="adm-mono">{reviewModal.pay.external_ref || reviewModal.pay.tx_ref}</code>
+            </p>
+            {reviewModal.pay.failure_reason && (
+              <p className="adm-notice err">Verify.et error: {reviewModal.pay.failure_reason}</p>
+            )}
+            {reviewModal.pay.review_note && (
+              <p className="adm-notice">Customer note: {reviewModal.pay.review_note}</p>
+            )}
+            <label className="adm-field">
+              <span>{reviewModal.decision === 'approve' ? 'Verification note (optional)' : 'Rejection reason (shown to customer)'}</span>
+              <input
+                className="adm-input"
+                placeholder={reviewModal.decision === 'approve' ? 'e.g. Confirmed in Telebirr / CBE statement' : 'e.g. Reference not found or incorrect amount'}
+                value={reviewModal.note}
+                onChange={(e) => setReviewModal({ ...reviewModal, note: e.target.value })}
+              />
+            </label>
+            <div className="adm-actions">
+              <button
+                className={`adm-btn ${reviewModal.decision === 'approve' ? 'adm-btn-primary' : 'adm-btn-danger'}`}
+                disabled={busy}
+              >
+                {busy ? 'Saving…' : reviewModal.decision === 'approve' ? 'Approve & Activate Subscription' : 'Confirm Reject'}
+              </button>
+              <button type="button" className="adm-btn adm-btn-ghost" onClick={() => setReviewModal(null)}>Cancel</button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {editing && (
         <div className="adm-modal-backdrop" role="dialog" aria-label={editing.id ? 'Edit plan' : 'Create plan'}>

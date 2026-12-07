@@ -77,6 +77,9 @@ export function SubscriptionView({
   // Verify.et form state
   const [bank, setBank] = useState('telebirr');
   const [reference, setReference] = useState('');
+  const [failedTx, setFailedTx] = useState<{ tx_ref: string; error: string } | null>(null);
+  const [reviewNote, setReviewNote] = useState('');
+  const [history, setHistory] = useState<{ id: string; plan_name: string; status: string; external_ref: string | null; tx_ref: string; failure_reason: string | null; review_note: string | null }[]>([]);
 
   // Chapa form state
   const [email, setEmail] = useState(() => readStore(EMAIL_STORAGE_KEY));
@@ -92,6 +95,8 @@ export function SubscriptionView({
   const [err, setErr] = useState('');
   const [msg, setMsg] = useState('');
 
+  const loadHistory = () => api<typeof history>('/billing/history').then(setHistory).catch(() => undefined);
+
   useEffect(() => {
     api<PlansPayload>('/billing/plans')
       .then((res) => {
@@ -103,6 +108,7 @@ export function SubscriptionView({
         else setGateway('verify_et');
       })
       .catch((e: Error) => setErr(e.message));
+    void loadHistory();
   }, []);
 
   async function verifyTx(ref: string) {
@@ -142,9 +148,11 @@ export function SubscriptionView({
     e.preventDefault();
     if (!selectedId) { setErr('Choose a plan first.'); return; }
     if (reference.trim().length < 4) { setErr('Enter the transaction reference from your transfer receipt.'); return; }
-    setBusy(true); setErr(''); setMsg('');
+    setBusy(true); setErr(''); setMsg(''); setFailedTx(null);
     try {
-      const res = await api<{ tx_ref: string; paid: boolean; pending: boolean; status: string }>('/billing/verify-et', {
+      const res = await api<{
+        tx_ref: string; paid: boolean; pending: boolean; failed?: boolean; can_request_review?: boolean; status: string; error?: string;
+      }>('/billing/verify-et', {
         method: 'POST',
         body: { plan_id: selectedId, bank, reference: reference.trim() },
       });
@@ -157,8 +165,31 @@ export function SubscriptionView({
       } else if (res.pending) {
         writeStore(TX_STORAGE_KEY, res.tx_ref);
         setPendingTx(res.tx_ref);
-        setMsg('Verification is processing with your bank. Tap Verify status in a moment.');
+        setMsg('Verification is processing with your bank. Tap Verify payment in a moment.');
+      } else if (res.failed && res.can_request_review) {
+        setFailedTx({ tx_ref: res.tx_ref, error: res.error || 'Verify.et could not confirm this transfer automatically.' });
+        void loadHistory();
       }
+    } catch (ex) {
+      setErr((ex as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function requestManualReview() {
+    if (!failedTx) return;
+    setBusy(true); setErr(''); setMsg('');
+    try {
+      await api(`/billing/payments/${encodeURIComponent(failedTx.tx_ref)}/manual-review`, {
+        method: 'POST',
+        body: { note: reviewNote.trim() || undefined },
+      });
+      setFailedTx(null);
+      setReviewNote('');
+      setReference('');
+      setMsg('Submitted for manual verification! An administrator will approve your payment shortly.');
+      await loadHistory();
     } catch (ex) {
       setErr((ex as Error).message);
     } finally {
@@ -232,6 +263,41 @@ export function SubscriptionView({
 
       {msg && <p className="notice" role="status">{msg}</p>}
       {err && <p className="notice" role="alert">{err}</p>}
+
+      {failedTx && (
+        <div className="card" style={{ boxShadow: 'inset 0 0 0 1.5px var(--record), var(--shadow)' }}>
+          <h3 style={{ marginTop: 0 }}>Automatic verification failed</h3>
+          <p className="muted" style={{ marginTop: 4 }}>{failedTx.error}</p>
+          <p className="muted">Already sent the transfer? Submit this reference for manual verification so an admin can review and approve your subscription.</p>
+          <label className="field">
+            <span>Sender name or note (optional)</span>
+            <input placeholder="e.g. Sent from Abebe / screenshot ref" value={reviewNote} onChange={(e) => setReviewNote(e.target.value)} />
+          </label>
+          <div className="row">
+            <button type="button" className="primary fit grow-btn" disabled={busy} onClick={requestManualReview}>
+              {busy ? 'Submitting…' : 'Send for manual verification'}
+            </button>
+            <button type="button" className="ghost fit" onClick={() => setFailedTx(null)}>Dismiss</button>
+          </div>
+        </div>
+      )}
+
+      {history.some((h) => h.status === 'pending_review' || h.status === 'rejected') && (
+        <div className="card">
+          <h3 style={{ marginTop: 0 }}>Recent payment checks</h3>
+          {history.filter((h) => h.status === 'pending_review' || h.status === 'rejected').slice(0, 3).map((h) => (
+            <div key={h.id} style={{ padding: '6px 0', borderTop: '1px solid var(--line)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                <strong>{h.plan_name} · {h.external_ref || h.tx_ref}</strong>
+                <span className={`tag${h.status === 'rejected' ? ' danger' : ''}`}>
+                  {h.status === 'pending_review' ? 'Pending admin review' : 'Rejected'}
+                </span>
+              </div>
+              {h.review_note && <p className="muted" style={{ margin: '4px 0 0', fontSize: 13 }}>{h.review_note}</p>}
+            </div>
+          ))}
+        </div>
+      )}
 
       {pendingTx && (
         <div className="card">

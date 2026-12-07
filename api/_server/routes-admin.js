@@ -5,7 +5,7 @@ import { config } from "./config.js";
 import { pool } from "./db.js";
 import { encryptSecret } from "./chapa.js";
 import { categoryFor, mediaKind, mediaUrl, parseYouTubeId } from "./exercise-import.js";
-import { loadBillingRuntime, sanitizeBillingSettings, verifyAndFulfillPayment } from "./routes-billing.js";
+import { grantSubscriptionInTx, loadBillingRuntime, sanitizeBillingSettings, verifyAndFulfillPayment } from "./routes-billing.js";
 import { computeExtendedExpiry, evaluateSubscriptionAccess } from "./subscription.js";
 const uuid = z.string().uuid();
 const likeEscape = (s) => s.replace(/[\\%_]/g, '\\$&');
@@ -420,14 +420,18 @@ export function registerAdminRoutes(app) {
             loadBillingRuntime(),
             pool.query(`SELECT * FROM subscription_plans ORDER BY sort_order, price`),
             pool.query(`
-        SELECT p.*, u.first_name AS user_name, u.username
-        FROM payments p LEFT JOIN users u ON u.id = p.user_id
-        ORDER BY p.created_at DESC LIMIT 60
+        SELECT p.*, u.first_name AS user_name, u.username, a.email AS reviewed_by_email
+        FROM payments p
+        LEFT JOIN users u ON u.id = p.user_id
+        LEFT JOIN admin_users a ON a.id = p.reviewed_by
+        ORDER BY CASE p.status WHEN 'pending_review' THEN 0 WHEN 'pending' THEN 1 WHEN 'failed' THEN 2 ELSE 3 END, p.created_at DESC
+        LIMIT 80
       `),
             pool.query(`
         SELECT
           (SELECT count(*)::int FROM users WHERE subscription_expires_at IS NOT NULL AND subscription_expires_at > now()) AS paid_subscribers,
           (SELECT count(*)::int FROM payments WHERE status = 'paid') AS paid_transactions,
+          (SELECT count(*)::int FROM payments WHERE status IN ('pending_review', 'failed')) AS pending_reviews,
           COALESCE((SELECT sum(amount) FROM payments WHERE status = 'paid'), 0)::numeric(12,2) AS total_revenue
       `),
         ]);
@@ -579,6 +583,57 @@ export function registerAdminRoutes(app) {
         const res = await verifyAndFulfillPayment(txRef);
         await audit(admin, 'verify_payment_manual', 'payment', txRef, res);
         return res;
+    });
+    app.post('/api/admin/billing/payments/:txRef/review', async (req) => {
+        const admin = await requireAdmin(req, 'manage_billing');
+        const { txRef } = z.object({ txRef: z.string().trim().min(6).max(120) }).parse(req.params);
+        const b = z.object({
+            decision: z.enum(['approve', 'reject']),
+            note: z.string().trim().max(400).optional(),
+        }).parse(req.body);
+        const payment = (await pool.query(`SELECT id, user_id, plan_name, provider, bank, external_ref, status
+         FROM payments WHERE tx_ref = $1`, [txRef])).rows[0];
+        if (!payment)
+            throw new HttpError(404, 'Payment not found');
+        if (payment.status === 'paid')
+            throw new HttpError(409, 'This payment is already approved.');
+        if (b.decision === 'approve') {
+            try {
+                await grantSubscriptionInTx(txRef, {
+                    upstreamRef: null,
+                    method: payment.bank ? `manual (${payment.bank})` : 'manual',
+                    externalRef: payment.external_ref,
+                    reviewNote: b.note ?? 'Approved manually',
+                    reviewedBy: admin.id,
+                });
+            }
+            catch (e) {
+                if (e.code === '23505') {
+                    throw new HttpError(409, 'This bank transaction reference has already been approved on another payment.');
+                }
+                throw e;
+            }
+            await audit(admin, 'payment_approve_manual', 'payment', txRef, {
+                plan: payment.plan_name,
+                bank: payment.bank,
+                external_ref: payment.external_ref,
+                ...(b.note ? { note: b.note } : {}),
+            });
+            return { ok: true, status: 'paid' };
+        }
+        await pool.query(`UPDATE payments
+       SET status = 'rejected',
+           review_note = $2,
+           reviewed_by = $3,
+           reviewed_at = now()
+       WHERE id = $1`, [payment.id, b.note || 'Rejected after manual verification', admin.id]);
+        await audit(admin, 'payment_reject_manual', 'payment', txRef, {
+            plan: payment.plan_name,
+            bank: payment.bank,
+            external_ref: payment.external_ref,
+            ...(b.note ? { note: b.note } : {}),
+        });
+        return { ok: true, status: 'rejected' };
     });
     // ---------- developer & system diagnostics ----------
     app.get('/api/admin/system', async (req) => {

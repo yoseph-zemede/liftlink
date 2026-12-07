@@ -370,4 +370,13 @@ ALTER TABLE payments ADD COLUMN IF NOT EXISTS external_ref text;
 CREATE UNIQUE INDEX IF NOT EXISTS payments_bank_ref_paid_idx
   ON payments (lower(bank), lower(external_ref))
   WHERE status = 'paid' AND bank IS NOT NULL AND external_ref IS NOT NULL;
+
+-- Manual payment verification queue (approve or reject when Verify.et fails).
+ALTER TABLE payments DROP CONSTRAINT IF EXISTS payments_status_check;
+ALTER TABLE payments ADD CONSTRAINT payments_status_check
+  CHECK (status IN ('pending', 'pending_review', 'paid', 'failed', 'rejected'));
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS failure_reason text;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS review_note text;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS reviewed_by uuid REFERENCES admin_users(id) ON DELETE SET NULL;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS reviewed_at timestamptz;
 `;

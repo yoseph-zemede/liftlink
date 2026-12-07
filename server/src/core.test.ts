@@ -738,6 +738,44 @@ test('API routes: DELETE with content-type application/json and empty body works
     chapa_webhook_secret_enc: null as string | null,
   };
   const billingPlans: Record<string, unknown>[] = [];
+  const paymentRows: Record<string, unknown>[] = [
+    {
+      id: WORKOUT_ID,
+      user_id: PHOTO_ID,
+      plan_id: ROUTINE_ID,
+      plan_name: 'Annual Pro',
+      tx_ref: 'vet-manual-001',
+      chapa_ref: null,
+      provider: 'verify_et',
+      bank: 'telebirr',
+      external_ref: 'CE25MANUAL1',
+      amount: 2499,
+      currency: 'ETB',
+      interval_unit: 'year',
+      interval_count: 1,
+      status: 'failed',
+      failure_reason: 'Upstream bank timeout',
+      review_note: null,
+    },
+    {
+      id: LINK_ID,
+      user_id: PHOTO_ID,
+      plan_id: ROUTINE_ID,
+      plan_name: 'Annual Pro',
+      tx_ref: 'vet-manual-002',
+      chapa_ref: null,
+      provider: 'verify_et',
+      bank: 'cbe',
+      external_ref: 'FT26MANUAL2',
+      amount: 2499,
+      currency: 'ETB',
+      interval_unit: 'year',
+      interval_count: 1,
+      status: 'failed',
+      failure_reason: 'Reference not synced yet',
+      review_note: null,
+    },
+  ];
 
   const origQuery = pool.query.bind(pool);
   const origConnect = pool.connect.bind(pool);
@@ -964,8 +1002,32 @@ test('API routes: DELETE with content-type application/json and empty body works
     if (sql.includes('FROM subscription_plans')) {
       return { rows: billingPlans };
     }
+    if (sql.includes('FROM payments WHERE tx_ref = $1')) {
+      const p = paymentRows.find((r) => r.tx_ref === String(params[0]));
+      return { rows: p ? [p] : [] };
+    }
+    if (sql.startsWith('UPDATE payments') && sql.includes("status = 'pending_review'")) {
+      const p = paymentRows.find((r) => r.id === String(params[0]));
+      if (p) {
+        p.status = 'pending_review';
+        p.review_note = params[1] ?? p.review_note;
+      }
+      return { rows: [], rowCount: p ? 1 : 0 };
+    }
+    if (sql.startsWith('UPDATE payments') && sql.includes("status = 'rejected'")) {
+      const p = paymentRows.find((r) => r.id === String(params[0]));
+      if (p) {
+        p.status = 'rejected';
+        p.review_note = params[1];
+      }
+      return { rows: [], rowCount: p ? 1 : 0 };
+    }
     if (sql.includes('FROM payments')) {
-      return { rows: sql.includes('AS paid_subscribers') ? [{ paid_subscribers: 0, paid_transactions: 0, total_revenue: 0 }] : [] };
+      return {
+        rows: sql.includes('AS paid_subscribers')
+          ? [{ paid_subscribers: 0, paid_transactions: paymentRows.filter((r) => r.status === 'paid').length, pending_reviews: 1, total_revenue: 0 }]
+          : paymentRows,
+      };
     }
     return { rows: [], rowCount: 0 };
   };
@@ -975,6 +1037,18 @@ test('API routes: DELETE with content-type application/json and empty body works
       deletedSql.push(sql);
       if (sql.startsWith('INSERT INTO routines')) return { rows: [{ id: ROUTINE_ID }] };
       if (sql.startsWith('INSERT INTO routine_exercises')) throw Object.assign(new Error('fk'), { code: '23503' });
+      if (sql.includes('FROM payments WHERE tx_ref = $1')) {
+        const p = paymentRows.find((r) => r.tx_ref === String(params[0]));
+        return { rows: p ? [p] : [] };
+      }
+      if (sql.startsWith('UPDATE payments')) {
+        const p = paymentRows.find((r) => r.id === String(params[0]));
+        if (p) p.status = 'paid';
+        return { rows: [] };
+      }
+      if (sql.includes('SELECT subscription_expires_at FROM users')) {
+        return { rows: [{ subscription_expires_at: null }] };
+      }
       if (sql.includes('UPDATE users') && sql.includes('onboarded_at = NULL')) {
         return {
           rows: [{
@@ -1329,6 +1403,37 @@ test('API routes: DELETE with content-type application/json and empty body works
     payload: { verificationId: 'v-1' },
   });
   assert.equal(badVetWebhook.statusCode, 401);
+
+  // Manual verification flow when Verify.et fails: customer requests review -> Admin approves or rejects
+  const reqReview = await app.inject({
+    method: 'POST', url: '/api/billing/payments/vet-manual-001/manual-review',
+    headers: expiredHeaders, payload: { note: 'Sent from Telebirr 0911...' },
+  });
+  assert.equal(reqReview.statusCode, 200);
+  assert.equal(reqReview.json().status, 'pending_review');
+
+  const rejectRes = await app.inject({
+    method: 'POST', url: '/api/admin/billing/payments/vet-manual-001/review',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${ownerToken}` },
+    payload: { decision: 'reject', note: 'Reference not matched' },
+  });
+  assert.equal(rejectRes.statusCode, 200);
+  assert.equal(rejectRes.json().status, 'rejected');
+
+  const approveRes = await app.inject({
+    method: 'POST', url: '/api/admin/billing/payments/vet-manual-002/review',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${ownerToken}` },
+    payload: { decision: 'approve', note: 'Verified in CBE statement' },
+  });
+  assert.equal(approveRes.statusCode, 200);
+  assert.equal(approveRes.json().status, 'paid');
+
+  const doubleApprove = await app.inject({
+    method: 'POST', url: '/api/admin/billing/payments/vet-manual-002/review',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${ownerToken}` },
+    payload: { decision: 'approve' },
+  });
+  assert.equal(doubleApprove.statusCode, 409);
 });
 
 import { computeWeekStreaks, MUSCLE_GROUPS, resolveMuscles, summarizeMuscles } from './analytics.ts';
