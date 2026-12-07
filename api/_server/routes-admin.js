@@ -86,6 +86,15 @@ export function registerAdminRoutes(app) {
         const admin = await requireAdmin(req);
         return { admin: { ...admin, permissions: ROLE_META[admin.role].permissions }, roles: ROLE_META };
     });
+    app.get('/api/admin/notifications', async (req) => {
+        const admin = await requireAdmin(req);
+        const canBilling = hasPermission(admin.role, 'view_billing');
+        const canFeedback = hasPermission(admin.role, 'view_users');
+        const { rows } = await pool.query(`SELECT
+         CASE WHEN $1 THEN (SELECT count(*)::int FROM payments WHERE status = 'pending_review') ELSE 0 END AS pending_reviews,
+         CASE WHEN $2 THEN (SELECT count(*)::int FROM user_feedback WHERE status = 'new') ELSE 0 END AS unread_feedback`, [canBilling, canFeedback]);
+        return rows[0] ?? { pending_reviews: 0, unread_feedback: 0 };
+    });
     // ---------- overview & platform metrics ----------
     app.get('/api/admin/overview', async (req) => {
         await requireAdmin(req, 'view_overview');
@@ -104,7 +113,9 @@ export function registerAdminRoutes(app) {
           (SELECT count(*)::int FROM sets WHERE completed) AS total_sets,
           (SELECT count(*)::int FROM coach_links WHERE status = 'active') AS active_coach_links,
           (SELECT count(*)::int FROM exercises WHERE owner_id IS NOT NULL) AS custom_exercises,
-          (SELECT count(*)::int FROM exercises WHERE owner_id IS NULL) AS catalog_exercises
+          (SELECT count(*)::int FROM exercises WHERE owner_id IS NULL) AS catalog_exercises,
+          (SELECT count(*)::int FROM payments WHERE status = 'pending_review') AS pending_reviews,
+          (SELECT count(*)::int FROM user_feedback WHERE status = 'new') AS unread_feedback
       `),
             pool.query(`
         SELECT to_char(d::date, 'MM-DD') AS label,
@@ -432,7 +443,7 @@ export function registerAdminRoutes(app) {
         SELECT
           (SELECT count(*)::int FROM users WHERE subscription_expires_at IS NOT NULL AND subscription_expires_at > now()) AS paid_subscribers,
           (SELECT count(*)::int FROM payments WHERE status = 'paid') AS paid_transactions,
-          (SELECT count(*)::int FROM payments WHERE status IN ('pending_review', 'failed')) AS pending_reviews,
+          (SELECT count(*)::int FROM payments WHERE status = 'pending_review') AS pending_reviews,
           COALESCE((SELECT sum(amount) FROM payments WHERE status = 'paid'), 0)::numeric(12,2) AS total_revenue
       `),
         ]);
@@ -645,6 +656,66 @@ export function registerAdminRoutes(app) {
             ...(b.note ? { note: b.note } : {}),
         });
         return { ok: true, status: 'rejected' };
+    });
+    // ---------- customer support Telegram handle & feedback inbox ----------
+    app.get('/api/admin/feedback', async (req) => {
+        await requireAdmin(req, 'view_users');
+        const q = z.object({
+            status: z.enum(['all', 'new', 'read']).default('all'),
+        }).parse(req.query);
+        const [rt, itemsRes, unreadRes] = await Promise.all([
+            loadBillingRuntime(),
+            pool.query(`SELECT f.id, f.user_id, f.category, f.message, f.status, f.read_at, f.created_at,
+                u.first_name AS user_name, u.username, u.is_trainer, a.email AS read_by_email
+         FROM user_feedback f
+         LEFT JOIN users u ON u.id = f.user_id
+         LEFT JOIN admin_users a ON a.id = f.read_by
+         WHERE ($1 = 'all' OR f.status = $1)
+         ORDER BY CASE f.status WHEN 'new' THEN 0 ELSE 1 END, f.created_at DESC
+         LIMIT 100`, [q.status]),
+            pool.query(`SELECT count(*)::int AS n FROM user_feedback WHERE status = 'new'`),
+        ]);
+        return {
+            support_telegram_username: rt.support_telegram_username || null,
+            unread_count: unreadRes.rows[0]?.n ?? 0,
+            items: itemsRes.rows,
+        };
+    });
+    app.put('/api/admin/support-contact', async (req) => {
+        const admin = await requireAdmin(req, 'support_actions');
+        const b = z.object({
+            support_telegram_username: z.string().trim().max(120).nullish(),
+        }).parse(req.body ?? {});
+        let handle = (b.support_telegram_username ?? '')
+            .trim()
+            .replace(/^https?:\/\/(www\.)?(t\.me|telegram\.me)\//i, '')
+            .replace(/^@+/, '')
+            .replace(/[/?#].*$/, '');
+        if (!handle) {
+            handle = null;
+        }
+        else if (!/^[a-zA-Z0-9_]{3,32}$/.test(handle)) {
+            throw new HttpError(400, 'Enter a valid Telegram username (3–32 letters, numbers, or underscores).');
+        }
+        await pool.query(`INSERT INTO billing_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING`);
+        await pool.query(`UPDATE billing_settings SET support_telegram_username = $1, updated_at = now() WHERE id = 1`, [handle]);
+        await audit(admin, 'update_support_contact', 'billing_settings', '1', { support_telegram_username: handle });
+        return { support_telegram_username: handle };
+    });
+    app.patch('/api/admin/feedback/:id', async (req) => {
+        const admin = await requireAdmin(req, 'support_actions');
+        const { id } = z.object({ id: uuid }).parse(req.params);
+        const b = z.object({ status: z.enum(['new', 'read']) }).parse(req.body);
+        const { rows } = await pool.query(`UPDATE user_feedback
+       SET status = $2,
+           read_by = CASE WHEN $2 = 'read' THEN $3 ELSE NULL END,
+           read_at = CASE WHEN $2 = 'read' THEN now() ELSE NULL END
+       WHERE id = $1
+       RETURNING id, status, read_at`, [id, b.status, admin.id]);
+        if (!rows[0])
+            throw new HttpError(404, 'Feedback entry not found.');
+        await audit(admin, 'update_feedback_status', 'user_feedback', id, { status: b.status });
+        return rows[0];
     });
     // ---------- developer & system diagnostics ----------
     app.get('/api/admin/system', async (req) => {

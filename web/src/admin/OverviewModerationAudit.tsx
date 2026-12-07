@@ -17,6 +17,8 @@ interface OverviewData {
     active_coach_links: number;
     custom_exercises: number;
     catalog_exercises: number;
+    pending_reviews?: number;
+    unread_feedback?: number;
   };
   signups_30d: DayPoint[];
   workouts_30d: DayPoint[];
@@ -50,7 +52,7 @@ function MiniBarChart({ points, label }: { points: DayPoint[]; label: string }) 
   );
 }
 
-export function OverviewPanel({ tick }: { tick: number }) {
+export function OverviewPanel({ tick, onNavigate }: { tick: number; onNavigate?: (s: 'transactions' | 'feedback') => void }) {
   const [data, setData] = useState<OverviewData | null>(null);
   const [err, setErr] = useState('');
 
@@ -78,6 +80,30 @@ export function OverviewPanel({ tick }: { tick: number }) {
 
   return (
     <>
+      {((k.pending_reviews ?? 0) > 0 || (k.unread_feedback ?? 0) > 0) && (
+        <div className="adm-alert">
+          <div>
+            <strong>Action needed</strong>
+            <div className="adm-muted" style={{ fontSize: 13 }}>
+              {(k.pending_reviews ?? 0) > 0 && `${k.pending_reviews} payment verification${k.pending_reviews === 1 ? '' : 's'} waiting for manual review. `}
+              {(k.unread_feedback ?? 0) > 0 && `${k.unread_feedback} unread feedback message${k.unread_feedback === 1 ? '' : 's'}.`}
+            </div>
+          </div>
+          <div className="adm-actions">
+            {(k.pending_reviews ?? 0) > 0 && onNavigate && (
+              <button className="adm-btn adm-btn-warn" onClick={() => onNavigate('transactions')}>
+                Review payments ({k.pending_reviews})
+              </button>
+            )}
+            {(k.unread_feedback ?? 0) > 0 && onNavigate && (
+              <button className="adm-btn adm-btn-soft" onClick={() => onNavigate('feedback')}>
+                Read feedback ({k.unread_feedback})
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       <div className="adm-grid-kpi">
         {cards.map(([val, label]) => (
           <div className="adm-kpi" key={label}>

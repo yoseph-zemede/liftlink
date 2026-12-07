@@ -1,5 +1,5 @@
-import { useRef, useState } from 'react';
-import { api } from './api';
+import { useEffect, useRef, useState } from 'react';
+import { api, openTelegramSupport } from './api';
 import { STANDARD_PLATES, type Unit } from './plates';
 import {
   clearLocalData, loadDiagramPref, loadPlates, loadTrainingPrefs, saveDiagramPref, savePlates, saveTrainingPrefs,
@@ -16,13 +16,23 @@ import { PinSheet, type PinMode } from './PinLock';
 import { PageHead } from './ui';
 import type { Me, User } from './types';
 
-type SettingsTab = 'training' | 'profile' | 'coaching' | 'appearance';
+type SettingsTab = 'training' | 'profile' | 'coaching' | 'appearance' | 'feedback';
 const SETTINGS_TABS: [SettingsTab, string][] = [
   ['training', 'Training'],
   ['profile', 'Profile'],
   ['coaching', 'Coaching'],
   ['appearance', 'Appearance'],
+  ['feedback', 'Feedback'],
 ];
+
+type FeedbackCategory = 'general' | 'bug' | 'feature' | 'billing';
+interface MyFeedbackItem {
+  id: string;
+  category: FeedbackCategory;
+  message: string;
+  status: 'new' | 'read';
+  created_at: string;
+}
 
 const REST_PRESETS = [60, 90, 120, 180];
 const REST_PAUSE_PRESETS = [15, 20, 30];
@@ -45,7 +55,34 @@ export function Settings({ me, onUser, onRefresh, onReset, onLock, onOpenBilling
   const [saved, setSaved] = useState('');
   const [busy, setBusy] = useState(false);
   const [pinMode, setPinMode] = useState<PinMode | null>(null);
+  const [fbCategory, setFbCategory] = useState<FeedbackCategory>('general');
+  const [fbText, setFbText] = useState('');
+  const [fbList, setFbList] = useState<MyFeedbackItem[]>([]);
   const photoInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (section !== 'feedback') return;
+    api<MyFeedbackItem[]>('/feedback').then(setFbList).catch(() => undefined);
+  }, [section]);
+
+  async function submitFeedback(e: React.FormEvent) {
+    e.preventDefault();
+    if (fbText.trim().length < 3) { setErr('Please write at least a short message.'); return; }
+    setErr(''); setBusy(true);
+    try {
+      const created = await api<MyFeedbackItem>('/feedback', {
+        method: 'POST',
+        body: { category: fbCategory, message: fbText.trim() },
+      });
+      setFbText('');
+      setFbList((prev) => [created, ...prev]);
+      flash('Feedback sent — thank you!');
+    } catch (ex) {
+      setErr((ex as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   const flash = (text: string) => { setSaved(text); setTimeout(() => setSaved(''), 2000); };
   const patch = async (body: Record<string, unknown>) => {
@@ -425,6 +462,90 @@ export function Settings({ me, onUser, onRefresh, onReset, onLock, onOpenBilling
       )}
 
       {section === 'appearance' && <AppearanceSettings />}
+
+      {section === 'feedback' && (
+        <>
+          <p className="section-label">Send Feedback</p>
+          <form className="card" onSubmit={submitFeedback}>
+            <p className="muted" style={{ marginTop: 0 }}>
+              Share suggestions, issues, or ideas directly with our team inside the app.
+            </p>
+            <label className="field" style={{ marginTop: 8 }}>
+              <span>Topic</span>
+              <select value={fbCategory} onChange={(e) => setFbCategory(e.target.value as FeedbackCategory)}>
+                <option value="general">General feedback</option>
+                <option value="feature">Feature request</option>
+                <option value="bug">Bug report</option>
+                <option value="billing">Subscription &amp; billing</option>
+              </select>
+            </label>
+            <label className="field">
+              <span>Message</span>
+              <textarea
+                rows={4}
+                required
+                minLength={3}
+                maxLength={2000}
+                placeholder="Tell us what works well or what we can improve…"
+                value={fbText}
+                onChange={(e) => setFbText(e.target.value)}
+              />
+            </label>
+            <button className="primary" disabled={busy}>
+              {busy ? 'Sending…' : 'Send Feedback'}
+            </button>
+          </form>
+
+          {me.support_telegram_username && (
+            <>
+              <p className="section-label">Need direct support?</p>
+              <div className="card">
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                  <div>
+                    <strong>Contact Us on Telegram</strong>
+                    <p className="muted" style={{ margin: '2px 0 0', fontSize: 13.5 }}>
+                      Chat directly with our support team (@{me.support_telegram_username}).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="secondary fit"
+                    onClick={() => openTelegramSupport(me.support_telegram_username!)}
+                  >
+                    Contact Us
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+
+          {fbList.length > 0 && (
+            <>
+              <p className="section-label">Your recent feedback</p>
+              <div className="card">
+                {fbList.slice(0, 5).map((item, idx) => (
+                  <div
+                    key={item.id}
+                    style={{
+                      padding: idx === 0 ? '0 0 10px' : '10px 0',
+                      borderTop: idx === 0 ? 'none' : '1px solid var(--line)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, marginBottom: 4 }}>
+                      <span className="tag">{item.category}</span>
+                      <span className="muted" style={{ fontSize: 12 }}>
+                        {new Date(item.created_at).toLocaleDateString()} · {item.status === 'read' ? 'Reviewed' : 'Received'}
+                      </span>
+                    </div>
+                    <p style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{item.message}</p>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </>
+      )}
+
       {pinMode && (
         <PinSheet
           mode={pinMode}

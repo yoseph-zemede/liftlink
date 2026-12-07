@@ -731,6 +731,7 @@ test('API routes: DELETE with content-type application/json and empty body works
     verify_et_account_name: null as string | null,
     verify_et_instructions: null as string | null,
     verify_et_accounts: [] as unknown[],
+    support_telegram_username: null as string | null,
     chapa_enabled: false,
     chapa_mode: 'test',
     chapa_public_key: '',
@@ -739,6 +740,7 @@ test('API routes: DELETE with content-type application/json and empty body works
     chapa_webhook_secret_enc: null as string | null,
   };
   const billingPlans: Record<string, unknown>[] = [];
+  const feedbackRows: Record<string, unknown>[] = [];
   const paymentRows: Record<string, unknown>[] = [
     {
       id: WORKOUT_ID,
@@ -970,6 +972,10 @@ test('API routes: DELETE with content-type application/json and empty body works
     if (sql.includes('FROM billing_settings WHERE id = 1')) {
       return { rows: [billingRow] };
     }
+    if (sql.startsWith('UPDATE billing_settings SET support_telegram_username = $1')) {
+      billingRow.support_telegram_username = params[0] == null ? null : String(params[0]);
+      return { rows: [], rowCount: 1 };
+    }
     if (sql.startsWith('UPDATE billing_settings SET')) {
       if (params[0] != null) billingRow.trial_days = Number(params[0]);
       if (params[1] != null) billingRow.enforced = Boolean(params[1]);
@@ -1004,6 +1010,79 @@ test('API routes: DELETE with content-type application/json and empty body works
     if (sql.includes('FROM subscription_plans')) {
       return { rows: billingPlans };
     }
+    if (sql.includes('AS pending_reviews') && sql.includes('AS unread_feedback')) {
+      const wantBilling = Boolean(params[0]);
+      const wantFeedback = Boolean(params[1]);
+      return {
+        rows: [{
+          pending_reviews: wantBilling ? paymentRows.filter((r) => r.status === 'pending_review').length : 0,
+          unread_feedback: wantFeedback ? feedbackRows.filter((f) => f.status === 'new').length : 0,
+        }],
+      };
+    }
+    if (sql.startsWith('INSERT INTO user_feedback')) {
+      const row = {
+        id: WORKOUT_ID,
+        user_id: String(params[0]),
+        category: String(params[1]),
+        message: String(params[2]),
+        status: 'new',
+        read_by: null as string | null,
+        read_at: null as string | null,
+        created_at: new Date().toISOString(),
+        user_name: 'Anna',
+        username: 'anna',
+        is_trainer: false,
+        read_by_email: null as string | null,
+      };
+      feedbackRows.push(row);
+      return { rows: [row] };
+    }
+    if (sql.includes('SELECT count(*)::int AS n FROM user_feedback')) {
+      return { rows: [{ n: feedbackRows.filter((f) => f.status === 'new').length }] };
+    }
+    if (sql.includes('FROM user_feedback WHERE user_id = $1')) {
+      return { rows: feedbackRows.filter((f) => f.user_id === String(params[0])) };
+    }
+    if (sql.includes('FROM user_feedback')) {
+      const status = String(params[0] ?? 'all');
+      return { rows: status === 'all' ? feedbackRows : feedbackRows.filter((f) => f.status === status) };
+    }
+    if (sql.startsWith('UPDATE user_feedback')) {
+      const f = feedbackRows.find((r) => r.id === String(params[0]));
+      if (!f) return { rows: [], rowCount: 0 };
+      f.status = String(params[1]);
+      f.read_at = f.status === 'read' ? new Date().toISOString() : null;
+      return { rows: [{ id: f.id, status: f.status, read_at: f.read_at }], rowCount: 1 };
+    }
+    if (sql.includes("status = 'paid' AND lower(bank)")) {
+      const bank = String(params[0]).toLowerCase();
+      const ref = String(params[1]).toLowerCase();
+      const found = paymentRows.find((r) => r.status === 'paid' && String(r.bank ?? '').toLowerCase() === bank && String(r.external_ref ?? '').toLowerCase() === ref);
+      return { rows: found ? [found] : [] };
+    }
+    if (sql.startsWith('INSERT INTO payments')) {
+      const p = {
+        id: `pay-${paymentRows.length + 1}`,
+        user_id: params[0],
+        plan_id: params[1],
+        plan_name: params[2],
+        tx_ref: params[3],
+        chapa_ref: null,
+        provider: 'verify_et',
+        bank: params[4],
+        external_ref: params[5],
+        amount: params[6],
+        currency: params[7],
+        interval_unit: params[8],
+        interval_count: params[9],
+        status: 'pending',
+        failure_reason: null,
+        review_note: null,
+      };
+      paymentRows.push(p);
+      return { rows: [p] };
+    }
     if (sql.includes('FROM payments WHERE tx_ref = $1')) {
       const p = paymentRows.find((r) => r.tx_ref === String(params[0]));
       return { rows: p ? [p] : [] };
@@ -1027,7 +1106,7 @@ test('API routes: DELETE with content-type application/json and empty body works
     if (sql.includes('FROM payments')) {
       return {
         rows: sql.includes('AS paid_subscribers')
-          ? [{ paid_subscribers: 0, paid_transactions: paymentRows.filter((r) => r.status === 'paid').length, pending_reviews: 1, total_revenue: 0 }]
+          ? [{ paid_subscribers: 0, paid_transactions: paymentRows.filter((r) => r.status === 'paid').length, pending_reviews: paymentRows.filter((r) => r.status === 'pending_review').length, total_revenue: 0 }]
           : paymentRows,
       };
     }
@@ -1451,6 +1530,81 @@ test('API routes: DELETE with content-type application/json and empty body works
     payload: { decision: 'approve' },
   });
   assert.equal(doubleApprove.statusCode, 409);
+
+  // When Verify.et cannot verify automatically, payment automatically enters pending_review and notifies admin
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async () => ({
+    ok: false,
+    status: 404,
+    json: async () => ({ success: false, error: 'Transaction not found' }),
+  })) as unknown as typeof fetch;
+  try {
+    const autoReview = await app.inject({
+      method: 'POST', url: '/api/billing/verify-et',
+      headers: expiredHeaders,
+      payload: { plan_id: ROUTINE_ID, bank: 'telebirr', reference: 'CE25MISSING1' },
+    });
+    assert.equal(autoReview.statusCode, 200);
+    assert.equal(autoReview.json().paid, false);
+    assert.equal(autoReview.json().sent_for_review, true);
+    assert.equal(autoReview.json().status, 'pending_review');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // Admin Contact Us handle + Customer Feedback inbox + unread/review notifications
+  const setSupportContact = await app.inject({
+    method: 'PUT', url: '/api/admin/support-contact',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${ownerToken}` },
+    payload: { support_telegram_username: '@LiftLinkSupport' },
+  });
+  assert.equal(setSupportContact.statusCode, 200);
+  assert.equal(setSupportContact.json().support_telegram_username, 'LiftLinkSupport');
+
+  const meWithSupport = await app.inject({ method: 'GET', url: '/api/me', headers });
+  assert.equal(meWithSupport.statusCode, 200);
+  assert.equal(meWithSupport.json().support_telegram_username, 'LiftLinkSupport');
+
+  const plansWithSupport = await app.inject({ method: 'GET', url: '/api/billing/plans', headers: expiredHeaders });
+  assert.equal(plansWithSupport.json().support_telegram_username, 'LiftLinkSupport');
+
+  const submitFb = await app.inject({
+    method: 'POST', url: '/api/feedback',
+    headers,
+    payload: { category: 'bug', message: 'Rest timer notification could be louder.' },
+  });
+  assert.equal(submitFb.statusCode, 201);
+  assert.equal(submitFb.json().status, 'new');
+
+  const notifBefore = await app.inject({
+    method: 'GET', url: '/api/admin/notifications',
+    headers: { authorization: `Bearer ${ownerToken}` },
+  });
+  assert.equal(notifBefore.statusCode, 200);
+  assert.ok(notifBefore.json().pending_reviews >= 1);
+  assert.equal(notifBefore.json().unread_feedback, 1);
+
+  const inboxRes = await app.inject({
+    method: 'GET', url: '/api/admin/feedback?status=new',
+    headers: { authorization: `Bearer ${ownerToken}` },
+  });
+  assert.equal(inboxRes.statusCode, 200);
+  assert.equal(inboxRes.json().support_telegram_username, 'LiftLinkSupport');
+  assert.equal(inboxRes.json().items.length, 1);
+
+  const markRead = await app.inject({
+    method: 'PATCH', url: `/api/admin/feedback/${submitFb.json().id}`,
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${ownerToken}` },
+    payload: { status: 'read' },
+  });
+  assert.equal(markRead.statusCode, 200);
+  assert.equal(markRead.json().status, 'read');
+
+  const notifAfter = await app.inject({
+    method: 'GET', url: '/api/admin/notifications',
+    headers: { authorization: `Bearer ${ownerToken}` },
+  });
+  assert.equal(notifAfter.json().unread_feedback, 0);
 });
 
 import { computeWeekStreaks, MUSCLE_GROUPS, resolveMuscles, summarizeMuscles } from './analytics.ts';

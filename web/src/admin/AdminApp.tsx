@@ -6,13 +6,17 @@ import { AuditPanel, ModerationPanel, OverviewPanel } from './OverviewModeration
 import { UsersSupportPanel } from './UsersSupportPanel';
 import { ExercisesPanel, SystemDevPanel, TeamPanel } from './ExercisesSystemTeam';
 import { BillingAdminPanel } from './BillingAdminPanel';
+import { TransactionsAdminPanel } from './TransactionsAdminPanel';
+import { FeedbackAdminPanel } from './FeedbackAdminPanel';
 
-type Section = 'overview' | 'users' | 'billing' | 'exercises' | 'moderation' | 'system' | 'audit' | 'team';
+type Section = 'overview' | 'users' | 'billing' | 'transactions' | 'feedback' | 'exercises' | 'moderation' | 'system' | 'audit' | 'team';
 
 const NAV_ITEMS: { id: Section; label: string; perm: AdminPermission }[] = [
   { id: 'overview', label: 'Overview', perm: 'view_overview' },
   { id: 'users', label: 'Users & Support', perm: 'view_users' },
   { id: 'billing', label: 'Billing & Plans', perm: 'view_billing' },
+  { id: 'transactions', label: 'Transactions & Reviews', perm: 'view_billing' },
+  { id: 'feedback', label: 'Feedback & Contact', perm: 'view_users' },
   { id: 'exercises', label: 'Exercise Library', perm: 'manage_exercises' },
   { id: 'moderation', label: 'Moderation', perm: 'moderate_content' },
   { id: 'system', label: 'System & Dev', perm: 'view_telemetry' },
@@ -31,6 +35,10 @@ export function AdminApp() {
   const [roles, setRoles] = useState<RoleMetaMap>({});
   const [section, setSection] = useState<Section>('overview');
   const [tick, setTick] = useState(0);
+  const [notif, setNotif] = useState<{ pending_reviews: number; unread_feedback: number }>({
+    pending_reviews: 0,
+    unread_feedback: 0,
+  });
 
   // Auth form fields
   const [name, setName] = useState('');
@@ -69,6 +77,20 @@ export function AdminApp() {
   }
 
   useEffect(() => { void initSession(); }, []);
+
+  const loadNotifications = () => {
+    if (!actor) return;
+    adminApi<{ pending_reviews: number; unread_feedback: number }>('/notifications')
+      .then(setNotif)
+      .catch(() => undefined);
+  };
+
+  useEffect(() => {
+    if (!actor) return;
+    loadNotifications();
+    const timer = window.setInterval(loadNotifications, 30_000);
+    return () => window.clearInterval(timer);
+  }, [actor?.id, tick, section]);
 
   async function submitAuth(e: React.FormEvent) {
     e.preventDefault();
@@ -168,15 +190,23 @@ export function AdminApp() {
         </div>
 
         <nav className="adm-nav" aria-label="Admin sections">
-          {allowedNav.map((item) => (
-            <button
-              key={item.id}
-              className={`adm-nav-btn${activeNav?.id === item.id ? ' on' : ''}`}
-              onClick={() => setSection(item.id)}
-            >
-              <span>{item.label}</span>
-            </button>
-          ))}
+          {allowedNav.map((item) => {
+            const badge = item.id === 'transactions'
+              ? notif.pending_reviews
+              : item.id === 'feedback'
+                ? notif.unread_feedback
+                : 0;
+            return (
+              <button
+                key={item.id}
+                className={`adm-nav-btn${activeNav?.id === item.id ? ' on' : ''}`}
+                onClick={() => setSection(item.id)}
+              >
+                <span>{item.label}</span>
+                {badge > 0 && <span className="adm-nav-badge">{badge}</span>}
+              </button>
+            );
+          })}
         </nav>
 
         <div className="adm-side-foot">
@@ -204,15 +234,29 @@ export function AdminApp() {
               {roles[actor.role]?.summary}
             </span>
           </div>
-          <button className="adm-btn adm-btn-ghost" onClick={() => setTick((t) => t + 1)}>
-            Refresh data
-          </button>
+          <div className="adm-actions">
+            {notif.pending_reviews > 0 && activeNav?.id !== 'transactions' && actor.permissions.includes('view_billing') && (
+              <button className="adm-btn adm-btn-warn" onClick={() => setSection('transactions')}>
+                {notif.pending_reviews} pending review{notif.pending_reviews === 1 ? '' : 's'}
+              </button>
+            )}
+            {notif.unread_feedback > 0 && activeNav?.id !== 'feedback' && actor.permissions.includes('view_users') && (
+              <button className="adm-btn adm-btn-soft" onClick={() => setSection('feedback')}>
+                {notif.unread_feedback} new feedback
+              </button>
+            )}
+            <button className="adm-btn adm-btn-ghost" onClick={() => setTick((t) => t + 1)}>
+              Refresh data
+            </button>
+          </div>
         </header>
 
         <main className="adm-content">
-          {activeNav?.id === 'overview' && <OverviewPanel tick={tick} />}
+          {activeNav?.id === 'overview' && <OverviewPanel tick={tick} onNavigate={(s) => setSection(s)} />}
           {activeNav?.id === 'users' && <UsersSupportPanel tick={tick} actor={actor} />}
           {activeNav?.id === 'billing' && <BillingAdminPanel tick={tick} actor={actor} />}
+          {activeNav?.id === 'transactions' && <TransactionsAdminPanel tick={tick} actor={actor} onNotifyChange={loadNotifications} />}
+          {activeNav?.id === 'feedback' && <FeedbackAdminPanel tick={tick} actor={actor} onNotifyChange={loadNotifications} />}
           {activeNav?.id === 'exercises' && <ExercisesPanel tick={tick} />}
           {activeNav?.id === 'moderation' && <ModerationPanel tick={tick} actor={actor} />}
           {activeNav?.id === 'system' && <SystemDevPanel tick={tick} />}

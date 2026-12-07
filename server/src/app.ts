@@ -388,8 +388,33 @@ export function buildApp(): FastifyInstance {
       user: req.user,
       ...rows[0],
       startParam: req.startParam ?? null,
+      support_telegram_username: rt.support_telegram_username || null,
       subscription: evaluateSubscriptionAccess(req.user, { trial_days: rt.trial_days, enforced: rt.enforced }),
     };
+  });
+
+  // In-app user feedback saved straight to the admin inbox (never forwarded to Telegram support).
+  app.get('/api/feedback', async (req) => {
+    const { rows } = await pool.query(
+      `SELECT id, category, message, status, created_at
+       FROM user_feedback WHERE user_id = $1 ORDER BY created_at DESC LIMIT 20`,
+      [req.user.id],
+    );
+    return rows;
+  });
+
+  app.post('/api/feedback', async (req, reply) => {
+    const b = z.object({
+      category: z.enum(['general', 'bug', 'feature', 'billing']).default('general'),
+      message: z.string().trim().min(3, 'Please write a short message first.').max(2000),
+    }).parse(req.body);
+    const { rows } = await pool.query(
+      `INSERT INTO user_feedback (user_id, category, message)
+       VALUES ($1, $2, $3)
+       RETURNING id, category, message, status, created_at`,
+      [req.user.id, b.category, b.message],
+    );
+    return reply.code(201).send(rows[0]);
   });
 
   // First-run setup: role and unit. Gym and location are optional (moved to Coach profile).

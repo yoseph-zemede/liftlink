@@ -45,6 +45,15 @@ export async function api<T = unknown>(path: string, init: { method?: string; bo
 export const haptic = (kind: 'light' | 'success' = 'light') =>
   kind === 'success' ? tg?.HapticFeedback?.notificationOccurred('success') : tg?.HapticFeedback?.impactOccurred('light');
 
+/** Open the admin-configured Telegram support account from Mini App or web browser. */
+export function openTelegramSupport(username: string) {
+  const clean = username.replace(/^@+/, '').trim();
+  if (!clean) return;
+  const url = `https://t.me/${encodeURIComponent(clean)}`;
+  if (tg?.openTelegramLink) tg.openTelegramLink(url);
+  else window.open(url, '_blank', 'noopener');
+}
+
 /** Fetches a binary resource (an image) with the normal sign-in header. */
 export async function apiBlob(path: string): Promise<Blob> {
   const headers: Record<string, string> = { 'ngrok-skip-browser-warning': '1' };

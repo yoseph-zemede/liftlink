@@ -121,6 +121,7 @@ export function isSubscriptionBypassPath(url: string): boolean {
     || path === '/api/me'
     || path === '/api/onboarding'
     || path.startsWith('/api/me/pin')
+    || path.startsWith('/api/feedback')
     || path.startsWith('/api/billing')
     || path.startsWith('/api/webhooks/')
     || path === '/api/admin'

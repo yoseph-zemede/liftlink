@@ -96,6 +96,8 @@ button { cursor: pointer; border: 0; background: none; }
 .adm-badge.ok { background: var(--ok-soft); color: var(--ok); }
 .adm-badge.warn { background: var(--warn-soft); color: var(--warn); }
 .adm-badge.danger { background: var(--danger-soft); color: var(--danger); }
+.adm-nav-badge { padding: 2px 7px; border-radius: 999px; font-size: 11.5px; font-weight: 700; background: var(--warn-soft); color: var(--warn); }
+.adm-alert { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 14px 16px; border-radius: 14px; background: var(--warn-soft); border: 1px solid var(--warn); }
 
 .adm-table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
 .adm-table { width: 100%; border-collapse: collapse; text-align: left; font-size: 13.5px; }

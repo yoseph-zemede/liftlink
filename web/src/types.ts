@@ -31,5 +31,6 @@ export interface Me {
   user: User; clients: number; trainers: number; startParam: string | null;
   invitations: number; // invitations from coaches waiting for an answer
   has_profile: boolean; // whether the fitness profile has been filled in
+  support_telegram_username?: string | null;
   subscription?: SubscriptionInfo;
 }

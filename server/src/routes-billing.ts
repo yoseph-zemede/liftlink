@@ -29,6 +29,7 @@ export interface BillingRuntime {
   verify_et_instructions: string;
   verify_et_accounts: VerifyEtAccountConfig[];
   verify_et_ready: boolean;
+  support_telegram_username: string;
   chapa_enabled: boolean;
   chapa_mode: 'test' | 'live';
   public_key: string;
@@ -46,7 +47,7 @@ export async function loadBillingRuntime(): Promise<BillingRuntime> {
               chapa_mode, chapa_public_key, chapa_secret_enc, chapa_encryption_enc, chapa_webhook_secret_enc,
               verify_et_api_key_enc, verify_et_webhook_secret_enc,
               verify_et_telebirr, verify_et_cbe_account, verify_et_account_name, verify_et_instructions,
-              verify_et_accounts
+              verify_et_accounts, support_telegram_username
        FROM billing_settings WHERE id = 1`,
     )
     .catch(() => ({ rows: [] as Record<string, unknown>[] }));
@@ -71,6 +72,7 @@ export async function loadBillingRuntime(): Promise<BillingRuntime> {
   const verify_et_cbe_account = cbeFromList || legacyCbe;
 
   const chapa_enabled = typeof row?.chapa_enabled === 'boolean' ? row.chapa_enabled : false;
+  const support_telegram_username = typeof row?.support_telegram_username === 'string' ? row.support_telegram_username : '';
   const chapa_mode = row?.chapa_mode === 'live' ? 'live' : 'test';
   const public_key = (typeof row?.chapa_public_key === 'string' && row.chapa_public_key.trim()) || config.chapaPublicKey;
   const secret_key = decryptSecret(row?.chapa_secret_enc as string | undefined, secretSeed) || config.chapaSecretKey;
@@ -89,6 +91,7 @@ export async function loadBillingRuntime(): Promise<BillingRuntime> {
     verify_et_instructions,
     verify_et_accounts,
     verify_et_ready: Boolean(verify_et_api_key),
+    support_telegram_username,
     chapa_enabled,
     chapa_mode,
     public_key,
@@ -114,6 +117,7 @@ export function sanitizeBillingSettings(rt: BillingRuntime) {
     verify_et_instructions: rt.verify_et_instructions,
     verify_et_accounts: rt.verify_et_accounts,
     verify_et_bank_catalog: VERIFY_ET_BANKS,
+    support_telegram_username: rt.support_telegram_username || null,
     chapa_enabled: rt.chapa_enabled,
     chapa_mode: rt.chapa_mode,
     chapa_public_key: rt.public_key,
@@ -195,7 +199,11 @@ export async function grantSubscriptionInTx(
   });
 }
 
-async function applyVerifyEtResult(existing: PaymentRecord, res: VerifyEtResult): Promise<{ paid: boolean; status: string }> {
+async function applyVerifyEtResult(
+  existing: PaymentRecord,
+  res: VerifyEtResult,
+  onFailStatus: 'failed' | 'pending_review' = 'failed',
+): Promise<{ paid: boolean; status: string }> {
   if (res.pending) {
     if (res.verificationId && !existing.chapa_ref) {
       await pool.query(`UPDATE payments SET chapa_ref = $2 WHERE id = $1`, [existing.id, res.verificationId]);
@@ -204,20 +212,20 @@ async function applyVerifyEtResult(existing: PaymentRecord, res: VerifyEtResult)
   }
   if (!res.verified) {
     await pool.query(
-      `UPDATE payments SET status = 'failed', failure_reason = COALESCE($2, failure_reason) WHERE id = $1 AND status IN ('pending', 'pending_review')`,
-      [existing.id, res.error ?? 'Not verified automatically'],
+      `UPDATE payments SET status = $3, failure_reason = COALESCE($2, failure_reason) WHERE id = $1 AND status IN ('pending', 'pending_review')`,
+      [existing.id, res.error ?? 'Not verified automatically', onFailStatus],
     );
-    return { paid: false, status: 'failed' };
+    return { paid: false, status: onFailStatus };
   }
   if (res.currency && res.currency !== existing.currency.toUpperCase()) {
     const reason = 'Payment currency mismatch.';
-    await pool.query(`UPDATE payments SET status = 'failed', failure_reason = $2 WHERE id = $1`, [existing.id, reason]);
-    return { paid: false, status: 'failed' };
+    await pool.query(`UPDATE payments SET status = $3, failure_reason = $2 WHERE id = $1`, [existing.id, reason, onFailStatus]);
+    return { paid: false, status: onFailStatus };
   }
   if (res.amount + 0.01 < Number(existing.amount)) {
     const reason = `Verified transfer amount (${res.amount} ${res.currency}) is less than the plan price (${existing.amount} ${existing.currency}).`;
-    await pool.query(`UPDATE payments SET status = 'failed', failure_reason = $2 WHERE id = $1`, [existing.id, reason]);
-    return { paid: false, status: 'failed' };
+    await pool.query(`UPDATE payments SET status = $3, failure_reason = $2 WHERE id = $1`, [existing.id, reason, onFailStatus]);
+    return { paid: false, status: onFailStatus };
   }
 
   try {
@@ -262,7 +270,7 @@ export async function verifyAndFulfillPayment(txRef: string, runtime?: BillingRu
           cbeAccount: rt.verify_et_cbe_account || null,
           idempotencyKey: existing.tx_ref,
         });
-    return applyVerifyEtResult(existing, res);
+    return applyVerifyEtResult(existing, res, existing.status === 'pending_review' ? 'pending_review' : 'failed');
   }
 
   if (!rt.secret_key) throw new HttpError(503, 'This payment method has not been set up yet.');
@@ -304,6 +312,7 @@ export function registerBillingRoutes(app: FastifyInstance) {
       chapa_ready: rt.chapa_enabled && rt.chapa_ready,
       chapa_mode: rt.chapa_mode,
       public_key: rt.chapa_enabled ? (rt.public_key || null) : null,
+      support_telegram_username: rt.support_telegram_username || null,
       providers: {
         verify_et: {
           enabled: rt.verify_et_enabled,
@@ -377,7 +386,6 @@ export function registerBillingRoutes(app: FastifyInstance) {
 
     let res: VerifyEtResult | null = null;
     let internalReason = '';
-    let customerError = '';
     try {
       res = await submitVerifyEtVerification({
         apiKey: rt.verify_et_api_key,
@@ -388,22 +396,20 @@ export function registerBillingRoutes(app: FastifyInstance) {
       });
     } catch (e) {
       internalReason = (e as Error).message || 'Verification service error.';
-      customerError = 'We could not confirm this transfer automatically right now. You can send it for manual review.';
-      await pool.query(`UPDATE payments SET status = 'failed', failure_reason = $2 WHERE id = $1`, [inserted.id, internalReason]).catch(() => undefined);
+      await pool.query(
+        `UPDATE payments SET status = 'pending_review', failure_reason = $2 WHERE id = $1`,
+        [inserted.id, internalReason],
+      ).catch(() => undefined);
     }
 
     let paid = false;
     let pending = false;
-    let status = 'failed';
+    let status = 'pending_review';
     if (res) {
-      const applied = await applyVerifyEtResult(inserted, res);
+      const applied = await applyVerifyEtResult(inserted, res, 'pending_review');
       paid = applied.paid;
       status = applied.status;
       pending = status === 'pending';
-      if (status === 'failed') {
-        const stored = (await pool.query(`SELECT failure_reason FROM payments WHERE id = $1`, [inserted.id])).rows[0];
-        customerError = (stored?.failure_reason as string | undefined) || res.error || 'We could not confirm this transaction automatically. Please check your reference or send it for manual review.';
-      }
     }
 
     const userRow = (
@@ -420,10 +426,11 @@ export function registerBillingRoutes(app: FastifyInstance) {
       verification_id: res?.verificationId ?? null,
       paid,
       pending,
-      failed: status === 'failed',
-      can_request_review: status === 'failed',
+      sent_for_review: status === 'pending_review',
       status,
-      ...(customerError ? { error: customerError } : {}),
+      ...(status === 'pending_review'
+        ? { message: 'We could not confirm this payment automatically, so your verification has been sent for manual review.' }
+        : {}),
       subscription: evaluateSubscriptionAccess(userRow ?? req.user, policy),
     };
   });

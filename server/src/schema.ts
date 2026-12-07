@@ -382,4 +382,19 @@ ALTER TABLE payments ADD COLUMN IF NOT EXISTS reviewed_at timestamptz;
 
 -- Per-bank/wallet account numbers & distinct holder names for Verify.et.
 ALTER TABLE billing_settings ADD COLUMN IF NOT EXISTS verify_et_accounts jsonb NOT NULL DEFAULT '[]';
+
+-- Customer support Telegram handle and in-app feedback inbox.
+ALTER TABLE billing_settings ADD COLUMN IF NOT EXISTS support_telegram_username text;
+
+CREATE TABLE IF NOT EXISTS user_feedback (
+  id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id    uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  category   text NOT NULL DEFAULT 'general' CHECK (category IN ('general', 'bug', 'feature', 'billing')),
+  message    text NOT NULL,
+  status     text NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'read')),
+  read_by    uuid REFERENCES admin_users(id) ON DELETE SET NULL,
+  read_at    timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS user_feedback_status_created_idx ON user_feedback (status, created_at DESC);
 `;

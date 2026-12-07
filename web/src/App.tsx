@@ -80,6 +80,7 @@ export function App() {
     return (
       <SubscriptionView
         subscription={me.subscription}
+        supportUsername={me.support_telegram_username}
         onActivated={async () => { await refresh(); }}
       />
     );
@@ -144,6 +145,7 @@ export function App() {
       {subSheet && me.subscription && (
         <SubscriptionView
           subscription={me.subscription}
+          supportUsername={me.support_telegram_username}
           onClose={() => setSubSheet(false)}
           onActivated={async () => { await refresh(); setSubSheet(false); }}
         />
