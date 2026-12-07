@@ -768,6 +768,7 @@ test('API routes: DELETE with content-type application/json and empty body works
     if (sql.startsWith('UPDATE coach_profiles SET photo = NULL')) return { rows: [], rowCount: 1 };
     if (sql.includes('INSERT INTO member_profiles (user_id, target_weight_kg')) return { rows: [], rowCount: 1 };
     if (sql.startsWith('SELECT target_weight_kg FROM member_profiles')) return { rows: [{ target_weight_kg: 72.5 }], rowCount: 1 };
+    if (sql.startsWith('SELECT gender FROM member_profiles')) return { rows: [{ gender: 'female' }], rowCount: 1 };
     if (sql.includes('FROM sets s') && sql.includes('e.primary_muscles')) {
       return {
         rows: [{
@@ -904,6 +905,7 @@ test('API routes: DELETE with content-type application/json and empty body works
   assert.equal(musclesRes.statusCode, 200);
   const musclesJson = musclesRes.json();
   assert.equal(musclesJson.muscles.length, 18);
+  assert.equal(musclesJson.gender, 'female');
   assert.equal(musclesJson.muscles.find((m: { id: string }) => m.id === 'chest').sets, 1);
   assert.equal(musclesJson.muscles.find((m: { id: string }) => m.id === 'triceps').sets, 0.5);
 
@@ -981,4 +983,16 @@ test('analytics: week streaks count consecutive Monday-start weeks and stay aliv
 
   const broken = computeWeekStreaks(['2026-11-18T10:00:00Z'], now);
   assert.deepEqual(broken, { current: 0, best: 1 });
+});
+
+import { resolveDiagramVariant } from '../../web/src/home.ts';
+
+test('muscle diagram variant resolves from Settings override and client gender with male default', () => {
+  assert.equal(resolveDiagramVariant('auto', 'female'), 'female');
+  assert.equal(resolveDiagramVariant('auto', 'male'), 'male');
+  assert.equal(resolveDiagramVariant('auto', 'other'), 'male');
+  assert.equal(resolveDiagramVariant('auto', null), 'male');
+  assert.equal(resolveDiagramVariant('male', 'female'), 'male');
+  assert.equal(resolveDiagramVariant('female', 'male'), 'female');
+  assert.equal(resolveDiagramVariant('female', null), 'female');
 });

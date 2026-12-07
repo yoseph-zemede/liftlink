@@ -68,9 +68,27 @@ export function loadPlates(unit: Unit): PlateSetup {
 }
 export const savePlates = (unit: Unit, setup: PlateSetup) => write(`ll.plates.${unit}`, setup);
 
-/** Removes all locally cached drafts, pending uploads and plate preferences. */
+import { type DiagramPref } from './home';
+
+const DIAGRAM = 'll.diagram';
+export type { DiagramPref, DiagramVariant } from './home';
+
+export function loadDiagramPref(): DiagramPref {
+  try {
+    const v = localStorage.getItem(DIAGRAM);
+    return v === 'male' || v === 'female' ? v : 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+export function saveDiagramPref(pref: DiagramPref) {
+  try { localStorage.setItem(DIAGRAM, pref); } catch { /* ignore */ }
+}
+
+/** Removes all locally cached drafts, pending uploads and plate/diagram preferences. */
 export function clearLocalData() {
-  for (const key of [DRAFT, PENDING, 'll.plates.kg', 'll.plates.lb']) {
+  for (const key of [DRAFT, PENDING, DIAGRAM, 'll.plates.kg', 'll.plates.lb']) {
     try { localStorage.removeItem(key); } catch { /* ignore */ }
   }
 }

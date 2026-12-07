@@ -257,7 +257,7 @@ async function statsFor(uid: string) {
   return { weeks: weeks.rows, months: months.rows, week_streak: streaks.current, best_streak: streaks.best, ...totals.rows[0] };
 }
 
-async function musclesFor(uid: string, range: MuscleRange) {
+async function musclesFor(uid: string, range: MuscleRange, includeGender: boolean) {
   const days = RANGE_DAYS[range];
   const windowDays = days == null ? null : Math.max(days, 7);
   const sql = `
@@ -271,8 +271,11 @@ async function musclesFor(uid: string, range: MuscleRange) {
     WHERE w.user_id = $1 AND s.completed AND s.set_type <> 'warmup'
       ${windowDays == null ? '' : `AND w.started_at >= now() - ($2::int * interval '1 day')`}
     ORDER BY w.started_at DESC LIMIT 100000`;
-  const { rows } = await pool.query(sql, windowDays == null ? [uid] : [uid, windowDays]);
-  return summarizeMuscles(rows as MuscleSetRow[], range);
+  const [{ rows }, profileRow] = await Promise.all([
+    pool.query(sql, windowDays == null ? [uid] : [uid, windowDays]),
+    includeGender ? pool.query(`SELECT gender FROM member_profiles WHERE user_id = $1`, [uid]).then((r) => r.rows[0]) : Promise.resolve(null),
+  ]);
+  return { ...summarizeMuscles(rows as MuscleSetRow[], range), gender: (profileRow?.gender as string | null | undefined) ?? null };
 }
 
 // ---------- app ----------
@@ -666,8 +669,12 @@ export function buildApp(): FastifyInstance {
 
   const muscleRangeQuery = (req: FastifyRequest) =>
     z.object({ range: z.enum(['week', '30d', '60d', '90d', 'all']).default('30d') }).parse(req.query).range;
-  app.get('/api/muscles', async (req) => musclesFor(req.user.id, muscleRangeQuery(req)));
-  app.get(`${CLIENT}/muscles`, async (req) => musclesFor(await clientOf(req, 'workouts'), muscleRangeQuery(req)));
+  app.get('/api/muscles', async (req) => musclesFor(req.user.id, muscleRangeQuery(req), true));
+  app.get(`${CLIENT}/muscles`, async (req) => {
+    const traineeId = await clientOf(req, 'workouts');
+    const link = await activeLink(pool, req.user.id, traineeId);
+    return musclesFor(traineeId, muscleRangeQuery(req), Boolean(link?.can_view_profile));
+  });
 
   app.put('/api/body', async (req) => {
     const b = z.object({ day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), weight_kg: z.number().min(20).max(500) }).parse(req.body);

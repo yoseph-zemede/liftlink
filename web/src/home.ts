@@ -32,3 +32,12 @@ export function initials(name: string): string {
 
 /** "Iron Temple Gym, Addis Ababa" from whichever parts exist. */
 export const placeLine = (gym?: string | null, location?: string | null) => [gym, location].filter(Boolean).join(', ');
+
+export type DiagramPref = 'auto' | 'male' | 'female';
+export type DiagramVariant = 'male' | 'female';
+
+/** Resolves whether to draw the male or female muscle diagram from preference and profile gender. */
+export function resolveDiagramVariant(pref: DiagramPref, profileGender?: string | null): DiagramVariant {
+  if (pref === 'male' || pref === 'female') return pref;
+  return profileGender === 'female' ? 'female' : 'male';
+}

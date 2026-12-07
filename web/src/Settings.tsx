@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { api } from './api';
 import { STANDARD_PLATES, type Unit } from './plates';
-import { clearLocalData, loadPlates, savePlates, type PlateSetup } from './store';
+import { clearLocalData, loadDiagramPref, loadPlates, saveDiagramPref, savePlates, type DiagramPref, type PlateSetup } from './store';
 import { Trainers } from './Trainers';
 import { MemberProfileCard } from './MemberProfile';
 import { CoachProfileCard } from './CoachProfile';
@@ -19,6 +19,7 @@ export function Settings({ me, onUser, onRefresh, onReset }: { me: Me; onUser: (
   const [location, setLocation] = useState(user.location ?? '');
   const [setup, setSetup] = useState<PlateSetup>(() => loadPlates(unit));
   const [bar, setBar] = useState(String(setup.bar));
+  const [diagram, setDiagram] = useState<DiagramPref>(loadDiagramPref);
   const [err, setErr] = useState('');
   const [saved, setSaved] = useState('');
   const [busy, setBusy] = useState(false);
@@ -164,6 +165,13 @@ export function Settings({ me, onUser, onRefresh, onReset }: { me: Me; onUser: (
           <button key={u} aria-pressed={unit === u} className="seg" onClick={() => changeUnit(u)}>{u}</button>
         ))}
       </div>
+      <p className="muted">Muscle diagram</p>
+      <div className="segmented" role="group" aria-label="Muscle diagram">
+        {([['auto', 'Auto'], ['male', 'Male'], ['female', 'Female']] as [DiagramPref, string][]).map(([k, label]) => (
+          <button key={k} aria-pressed={diagram === k} className="seg" onClick={() => { setDiagram(k); saveDiagramPref(k); flash('Saved'); }}>{label}</button>
+        ))}
+      </div>
+      <p className="hint" style={{ marginTop: -10, marginBottom: 16 }}>Auto follows your fitness profile gender (Male by default).</p>
       <div className="card">
         <h3>Barbell and plates</h3>
         <p className="muted">Used for the per-side hint while you log. Saved on this device.</p>

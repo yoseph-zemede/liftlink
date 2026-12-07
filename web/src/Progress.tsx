@@ -6,6 +6,8 @@ import { MuscleDiagram, type DiagramMode, type MuscleDatum, type MuscleId } from
 import { PhotosPanel } from './Photos';
 import { Empty, PageHead } from './ui';
 import { kgToUnit, unitToKg, type Unit } from './plates';
+import { resolveDiagramVariant } from './home';
+import { loadDiagramPref } from './store';
 
 type Panel = 'overview' | 'muscles' | 'lifts' | 'history' | 'body' | 'photos';
 const PANELS: [Panel, string][] = [
@@ -127,6 +129,7 @@ const MUSCLE_MODES: [DiagramMode, string][] = [['balance', 'Balance'], ['fatigue
 
 interface MuscleResponse {
   range: MuscleRange;
+  gender?: string | null;
   total_sets: number;
   push_sets: number;
   pull_sets: number;
@@ -162,6 +165,7 @@ function Muscles({ unit, base, who }: { unit: string } & Scope) {
   const active = data.muscles.find((m) => m.id === selected) ?? data.muscles[0];
   const maxSets = Math.max(1, ...data.muscles.map((m) => m.sets));
   const maxStrength = Math.max(1, ...data.muscles.map((m) => m.strength_e1rm ?? m.strength_weight ?? 0));
+  const variant = resolveDiagramVariant(who ? 'auto' : loadDiagramPref(), data.gender);
 
   return (
     <>
@@ -178,7 +182,7 @@ function Muscles({ unit, base, who }: { unit: string } & Scope) {
       </div>
 
       <div className="card">
-        <MuscleDiagram muscles={data.muscles} mode={mode} selected={active?.id ?? null} onSelect={setSelected} />
+        <MuscleDiagram muscles={data.muscles} mode={mode} variant={variant} selected={active?.id ?? null} onSelect={setSelected} />
         <p className="hint" style={{ textAlign: 'center', marginTop: 6 }}>
           {mode === 'balance' ? 'Tap a muscle group to see sets worked' : mode === 'fatigue' ? 'Acute fatigue from the last 7 days' : 'Estimated strength from your best sets'}
         </p>
