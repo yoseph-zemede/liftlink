@@ -70,6 +70,7 @@ export default {
                 headers.append(name, v);
         }
         const noBody = res.statusCode === 204 || res.statusCode === 304;
-        return new Response(noBody ? null : res.rawPayload, { status: res.statusCode, headers });
+        const payload = noBody ? null : Uint8Array.from(res.rawPayload);
+        return new Response(payload, { status: res.statusCode, headers });
     },
 };

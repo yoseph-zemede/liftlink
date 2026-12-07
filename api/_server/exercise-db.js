@@ -1,4 +1,5 @@
-import { exerciseKey } from "./importer.js";
+/** Two names are the same exercise if they use the same words in any order, ignoring punctuation and case. */
+export const exerciseKey = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean).sort().join(' ');
 const chunk = (items, size) => {
     const out = [];
     for (let i = 0; i < items.length; i += size)

@@ -54,7 +54,12 @@ export function Trainers() {
               {label}
             </label>
           ))}
-          <button className="ghost danger" onClick={async () => { await api(`/coach/links/${t.link_id}`, { method: 'DELETE' }); await load(); }}>
+          <button className="ghost danger" onClick={async () => {
+            if (!confirm(`Stop working with ${t.first_name}?`)) return;
+            setErr('');
+            try { await api(`/coach/links/${t.link_id}`, { method: 'DELETE' }); await load(); }
+            catch (e) { setErr((e as Error).message); }
+          }}>
             Stop working with {t.first_name}
           </button>
         </div>

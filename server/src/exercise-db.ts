@@ -1,6 +1,9 @@
 import type { Db } from './db.ts';
-import { exerciseKey } from './importer.ts';
 import type { MappedExercise } from './exercise-import.ts';
+
+/** Two names are the same exercise if they use the same words in any order, ignoring punctuation and case. */
+export const exerciseKey = (name: string) =>
+  name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean).sort().join(' ');
 
 const chunk = <T>(items: T[], size: number): T[][] => {
   const out: T[][] = [];

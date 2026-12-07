@@ -152,6 +152,13 @@ export function summarize(d: Draft) {
   return { sets, volume: Math.round(volume) };
 }
 
+const parseNum = (v: string): number | null => {
+  const s = v.trim().replace(',', '.');
+  if (s === '') return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+};
+
 /** Turns a draft into the API payload: only completed sets count, empty exercises are dropped. */
 export function toPayload(d: Draft, endedAt = new Date()) {
   const exercises = d.exercises
@@ -159,12 +166,15 @@ export function toPayload(d: Draft, endedAt = new Date()) {
       exercise_id: e.exercise_id,
       sets: e.sets
         .filter((s) => s.done)
-        .map((s) => ({
-          set_type: s.set_type,
-          weight: s.weight === '' ? null : Number(s.weight),
-          reps: s.reps === '' ? null : Number(s.reps),
-          completed: true,
-        })),
+        .map((s) => {
+          const reps = parseNum(s.reps);
+          return {
+            set_type: s.set_type,
+            weight: parseNum(s.weight),
+            reps: reps == null ? null : Math.round(reps),
+            completed: true,
+          };
+        }),
     }))
     .filter((e) => e.sets.length > 0);
   return {

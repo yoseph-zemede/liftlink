@@ -193,9 +193,6 @@ media going unmapped, send me the "Fields found" line and the mapping is a small
 - While logging a weighted set, tapping the weight shows which plates go on each side of the bar
   (for example "Per side: 25 + 5 + 1.25"), or the closest weight your plates can make.
 - Settings tab: kg or lb, bar weight and the plates your gym has (saved on the device).
-- Import from Strong, Hevy or FitNotes (CSV): you see what was found and confirm before anything is saved. Exercises
-  that match by name are reused, the rest are added as your own. Importing the same file twice adds nothing, and imported
-  workouts count towards history and charts but never as new records. Export gives you every set as a CSV.
 - Progress photos: add a photo (resized on your phone, stored in your database) and browse a dated grid. Photos are
   private unless you switch on "Progress photos" for a trainer in the Coach tab. Limit: 150 photos each.
 - Settings tab: your profile, trainer mode, and exactly what each trainer can see (workouts, body weight, photos),

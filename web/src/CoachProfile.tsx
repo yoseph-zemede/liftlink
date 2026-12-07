@@ -78,8 +78,9 @@ export function CoachProfileView({ id, onClose }: { id: string; onClose: () => v
   }
   async function remove() {
     if (!confirm('Delete your review?')) return;
-    await api(`/coaches/${id}/review`, { method: 'DELETE' }).catch(() => undefined);
-    setMsg(''); await load();
+    setMsg('');
+    try { await api(`/coaches/${id}/review`, { method: 'DELETE' }); await load(); }
+    catch (e) { setMsg((e as Error).message); }
   }
 
   const shell = (children: React.ReactNode) => (
@@ -213,7 +214,11 @@ export function CoachProfileEditor({ userId, name, onClose, onSaved }: { userId:
         <div className="grow">
           <input id="coach-photo" type="file" accept="image/*" hidden onChange={(e) => void pickPhoto(e.target.files?.[0])} />
           <button className="secondary fit" onClick={() => document.getElementById('coach-photo')?.click()}>{d.has_photo ? 'Change picture' : 'Add a picture'}</button>
-          {d.has_photo && <button className="ghost danger" onClick={async () => { await api('/coach/profile/photo', { method: 'DELETE' }); setPhotoVersion((v) => v + 1); await load(); }}>Remove</button>}
+          {d.has_photo && <button className="ghost danger" onClick={async () => {
+            setErr('');
+            try { await api('/coach/profile/photo', { method: 'DELETE' }); setPhotoVersion((v) => v + 1); await load(); }
+            catch (e) { setErr((e as Error).message); }
+          }}>Remove</button>}
         </div>
       </div>
 

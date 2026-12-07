@@ -8,7 +8,7 @@ interface Photo { id: string; taken_on: string; note: string | null }
 export function useAuthedImage(path: string | null) {
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
-    if (!path) return;
+    if (!path) { setUrl(null); return; }
     let cancelled = false;
     let made = '';
     apiBlob(path).then((b) => { if (!cancelled) { made = URL.createObjectURL(b); setUrl(made); } }).catch(() => undefined);
@@ -89,8 +89,12 @@ export function PhotosPanel({ base, who }: { base: string; who?: string }) {
 
   async function remove(p: Photo) {
     if (!confirm('Delete this photo? This cannot be undone.')) return;
-    await api(`/photos/${p.id}`, { method: 'DELETE' }).catch((e: Error) => setErr(e.message));
-    setOpen(null); void load();
+    setErr('');
+    try {
+      await api(`/photos/${p.id}`, { method: 'DELETE' });
+      setOpen(null);
+      void load();
+    } catch (e) { setErr((e as Error).message); }
   }
 
   return (

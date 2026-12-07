@@ -9,7 +9,8 @@ import type { Unit } from './plates';
 
 interface Client {
   link_id: string; user_id: string; first_name: string; unit: Unit; gym_name: string | null; location: string | null;
-  last_workout: string | null; workouts_7d: number | null; can_view_workouts: boolean; can_view_body: boolean;
+  last_workout: string | null; workouts_7d: number | null;
+  can_view_workouts: boolean; can_view_body: boolean; can_view_photos: boolean; can_view_profile: boolean;
 }
 
 function ago(iso: string | null) {
@@ -94,12 +95,18 @@ export function Clients() {
         <ul className="list">
           {clients.map((c) => (
             <li key={c.link_id}>
-              <button className="item" onClick={() => setSelected(c)} disabled={!c.can_view_workouts && !c.can_view_body}>
+              <button className="item" onClick={() => setSelected(c)}>
                 <Avatar name={c.first_name} />
                 <span className="grow">
                   <strong>{c.first_name}</strong>
                   <span className="muted">
-                    {c.can_view_workouts ? `${ago(c.last_workout)}, ${c.workouts_7d} this week` : c.can_view_body ? 'Shares body weight only' : 'Nothing shared yet'}
+                    {c.can_view_workouts
+                      ? `${ago(c.last_workout)}, ${c.workouts_7d} this week`
+                      : c.can_view_body
+                        ? 'Shares body weight'
+                        : c.can_view_profile || c.can_view_photos
+                          ? 'Shares profile or photos'
+                          : 'Connected'}
                   </span>
                 </span>
               </button>

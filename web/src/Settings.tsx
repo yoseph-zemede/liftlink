@@ -2,7 +2,6 @@ import { useState } from 'react';
 import { api } from './api';
 import { STANDARD_PLATES, type Unit } from './plates';
 import { loadPlates, savePlates, type PlateSetup } from './store';
-import { DataTools } from './DataTools';
 import { Trainers } from './Trainers';
 import { MemberProfileCard } from './MemberProfile';
 import { CoachProfileCard } from './CoachProfile';
@@ -136,9 +135,6 @@ export function Settings({ me, onUser, onRefresh }: { me: Me; onUser: (u: User) 
         </div>
         {setup.plates.length === 0 && <p className="notice">No plates selected, so the per-side hint will show only the bar.</p>}
       </div>
-
-      <h2>Your data</h2>
-      <DataTools unit={unit} />
     </section>
   );
 }

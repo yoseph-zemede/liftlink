@@ -12,8 +12,6 @@ import { activeLink, assertCanView, HttpError } from "./access.js";
 import { registerLibraryRoutes } from "./routes-library.js";
 import { registerPeopleRoutes } from "./routes-people.js";
 import { canStopBeingTrainer, cleanGymName, cleanLocation, ProfileError } from "./profile.js";
-import { exportCsv, ImportError, parseWorkouts } from "./importer.js";
-import { previewImport, runImport } from "./import-db.js";
 import { decodeJpeg, MAX_IMAGE_BYTES, MAX_PHOTOS_PER_USER, MAX_THUMB_BYTES } from "./photos.js";
 import { bestOf, detectPrs, progressByWorkout, workoutVolume } from "./training.js";
 const USER_COLUMNS = 'id, telegram_id, first_name, username, language, unit, week_start, is_trainer, gym_name, location, onboarded_at, discoverable';
@@ -153,9 +151,10 @@ export function buildApp() {
     const defaultJsonParser = app.getDefaultJsonParser('error', 'ignore');
     app.removeContentTypeParser('application/json');
     app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
-        if (body.trim() === '')
+        const raw = typeof body === 'string' ? body : body.toString('utf8');
+        if (raw.trim() === '')
             return done(null, undefined);
-        return defaultJsonParser(req, body, done);
+        return defaultJsonParser(req, raw, done);
     });
     app.setErrorHandler((err, _req, reply) => {
         if (err instanceof ZodError)
@@ -164,7 +163,7 @@ export function buildApp() {
             return reply.code(err.status).send({ error: err.message });
         const status = err.statusCode;
         if (typeof status === 'number' && status >= 400 && status < 500) {
-            return reply.code(status).send({ error: err.message });
+            return reply.code(status).send({ error: err instanceof Error ? err.message : 'Request failed' });
         }
         app.log.error(err);
         return reply.code(500).send({ error: 'Something went wrong' });
@@ -179,7 +178,7 @@ export function buildApp() {
         // Requests that came through a tunnel or proxy carry forwarding headers. Never honour the dev
         // shortcut for them, even if ALLOW_DEV_AUTH was left on, or anyone with the ngrok URL could sign in as anyone.
         const viaProxy = Boolean(req.headers['x-forwarded-for'] || req.headers['x-forwarded-host']);
-        if (config.allowDevAuth && !viaProxy && typeof devUser === 'string') {
+        if (config.allowDevAuth && !viaProxy && typeof devUser === 'string' && /^\d+$/.test(devUser)) {
             tg = { id: Number(devUser), first_name: `Dev ${devUser}` };
         }
         else {
@@ -476,55 +475,6 @@ export function buildApp() {
             throw new HttpError(404, 'Photo not found');
         return reply.code(204).send();
     });
-    // ----- import and export -----
-    const MAX_IMPORT_SETS = 60_000;
-    // Reads a Strong, Hevy or FitNotes CSV. With dry_run it only reports what it found, so the person can confirm first.
-    app.post('/api/import', { bodyLimit: 4.5 * 1024 * 1024 }, async (req) => {
-        const b = z
-            .object({ csv: z.string().min(10).max(4_200_000), source_unit: z.enum(['kg', 'lb']).optional(), dry_run: z.boolean().default(false) })
-            .parse(req.body);
-        let parsed;
-        try {
-            parsed = parseWorkouts(b.csv, req.user.unit, b.source_unit ?? req.user.unit);
-        }
-        catch (e) {
-            if (e instanceof ImportError)
-                throw new HttpError(400, e.message);
-            throw e;
-        }
-        const sets = parsed.workouts.reduce((n, w) => n + w.exercises.reduce((m, ex) => m + ex.sets.length, 0), 0);
-        if (sets > MAX_IMPORT_SETS)
-            throw new HttpError(413, `This file has ${sets} sets, more than the limit of ${MAX_IMPORT_SETS}. Split it by year and import the parts.`);
-        const preview = await previewImport(pool, req.user.id, parsed.workouts);
-        const summary = {
-            format: parsed.format,
-            unit_known: parsed.unitKnown,
-            workouts: parsed.workouts.length,
-            sets,
-            first_date: parsed.workouts[0].started_at.toISOString().slice(0, 10),
-            last_date: parsed.workouts.at(-1).started_at.toISOString().slice(0, 10),
-            skipped_rows: parsed.skippedRows,
-            exercises_matched: preview.matched,
-            exercises_new: preview.added,
-            new_exercise_names: preview.addedNames,
-        };
-        if (b.dry_run)
-            return { ...summary, dry_run: true };
-        if (!parsed.unitKnown && !b.source_unit)
-            throw new HttpError(400, 'Say whether the weights in this file are in kg or lb.');
-        const outcome = await tx((c) => runImport(c, req.user.id, parsed.workouts, parsed.format));
-        return { ...summary, ...outcome, dry_run: false };
-    });
-    // Every completed set as a CSV that Strong-style importers (including this one) can read.
-    app.get('/api/export', async (req) => {
-        const { rows } = await pool.query(`SELECT w.name AS workout_name, w.started_at, w.ended_at, e.name AS exercise_name,
-              s.set_number, s.set_type, s.weight, s.reps, s.seconds, s.rpe
-       FROM sets s JOIN workout_exercises we ON we.id = s.workout_exercise_id
-       JOIN workouts w ON w.id = we.workout_id JOIN exercises e ON e.id = we.exercise_id
-       WHERE w.user_id = $1 AND s.completed
-       ORDER BY w.started_at, we.position, s.set_number LIMIT 200000`, [req.user.id]);
-        return { filename: `liftlink-export-${new Date().toISOString().slice(0, 10)}.csv`, sets: rows.length, csv: exportCsv(rows, req.user.unit) };
-    });
     // ----- coaching -----
     const link = (token) => `https://t.me/${config.botUsername}/${config.miniAppShortName}?startapp=invite_${token}`;
     app.post('/api/coach/invites', async (req, reply) => {
@@ -563,7 +513,7 @@ export function buildApp() {
     });
     app.get('/api/coach/trainers', async (req) => {
         const { rows } = await pool.query(`SELECT cl.id AS link_id, u.id AS user_id, u.first_name, u.username, u.gym_name, u.location,
-              cl.can_view_workouts, cl.can_view_body, cl.can_view_photos, cl.can_view_profile, u.id AS user_id,
+              cl.can_view_workouts, cl.can_view_body, cl.can_view_photos, cl.can_view_profile,
               (SELECT round(avg(rating)::numeric, 1) FROM coach_reviews WHERE coach_id = u.id) AS rating_average,
               (SELECT count(*) FROM coach_reviews WHERE coach_id = u.id)::int AS rating_count
        FROM coach_links cl JOIN users u ON u.id = cl.trainer_id
