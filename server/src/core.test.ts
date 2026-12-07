@@ -799,3 +799,61 @@ test('access: profile is its own permission, separate from workouts', async () =
   await assertView(db, 'T', 'A', 'profile');
   await assert.rejects(() => assertView(db, 'T', 'A', 'workouts'), (e: unknown) => e instanceof HttpError && e.status === 403);
 });
+
+import { THEMES, contrast, mix, resolveTokens, getTheme, rgba, type Mode } from '../../web/src/themes.ts';
+
+test('colour maths: contrast and mixing behave', () => {
+  assert.equal(contrast('#000000', '#FFFFFF').toFixed(1), '21.0');
+  assert.equal(contrast('#777777', '#777777').toFixed(1), '1.0');
+  assert.equal(mix('#000000', '#FFFFFF', 0.5), '#808080');
+  assert.equal(mix('#102030', '#102030', 0.7), '#102030');
+  assert.equal(rgba('#FF8000', 0.2), 'rgba(255, 128, 0, 0.2)');
+});
+
+test('themes: eight themes, each with its own light and dark palette, unique ids', () => {
+  assert.equal(THEMES.length, 8);
+  assert.equal(new Set(THEMES.map((t) => t.id)).size, 8);
+  for (const t of THEMES) assert.notDeepEqual(t.light, t.dark);
+  assert.equal(getTheme('nope').id, 'cobalt'); // an unknown or missing choice falls back safely
+  assert.equal(getTheme(null).id, 'cobalt');
+});
+
+// Readability is a rule, not a hope: every theme must pass in both modes.
+for (const theme of THEMES) {
+  for (const mode of ['light', 'dark'] as Mode[]) {
+    test(`theme ${theme.id} (${mode}): text, buttons and tags are readable`, () => {
+      const p = theme[mode];
+      const t = resolveTokens(theme, mode);
+      const min = (a: string, b: string, need: number, what: string) => assert.ok(contrast(a, b) >= need, `${what}: ${contrast(a, b).toFixed(2)} is below ${need}`);
+      min(p.text, p.bg, 7, 'text on background');
+      min(p.text, p.surface, 7, 'text on surface');
+      min(p.muted, p.bg, 4.5, 'muted text on background');
+      min(p.muted, p.surface, 4.5, 'muted text on surface');
+      min(p.muted, t['--surface-2'], 4.5, 'muted text on filled fields');
+      min(p.onAccent, p.accent, 4.5, 'button label on accent');
+      min(p.onAccent, t['--accent-press'], 4.5, 'button label when pressed');
+      min(p.accentText, p.surface, 4.5, 'accent text on surface');
+      min(p.accentText, p.bg, 4.5, 'accent text on background');
+      min(p.accentText, p.accentSoft, 4.5, 'tag text on its tint');
+      min(p.text, p.accentSoft, 7, 'text on the tinted notice');
+      min(t['--danger'], p.surface, 4.5, 'danger text on surface');
+      min(t['--danger'], t['--danger-soft'], 4.5, 'danger text on its tint');
+      assert.equal(Object.keys(t).length, 22);
+      assert.ok(Object.values(t).every((v) => typeof v === 'string' && v.length > 0));
+    });
+  }
+}
+
+import { parseAppearance, effectiveMode, DEFAULT_APPEARANCE } from '../../web/src/themes.ts';
+
+test('appearance: saved choices are read safely and auto follows the system', () => {
+  assert.deepEqual(parseAppearance(null), DEFAULT_APPEARANCE);
+  assert.deepEqual(parseAppearance('not json'), DEFAULT_APPEARANCE);
+  assert.deepEqual(parseAppearance('{"theme":"ember","mode":"dark"}'), { theme: 'ember', mode: 'dark' });
+  assert.deepEqual(parseAppearance('{"theme":"gone","mode":"purple"}'), DEFAULT_APPEARANCE); // damaged values fall back
+  assert.deepEqual(parseAppearance('{"theme":"forest"}'), { theme: 'forest', mode: 'auto' }); // a partial choice is completed
+  assert.equal(effectiveMode('auto', true), 'dark');
+  assert.equal(effectiveMode('auto', false), 'light');
+  assert.equal(effectiveMode('light', true), 'light'); // an explicit choice beats the system
+  assert.equal(effectiveMode('dark', false), 'dark');
+});

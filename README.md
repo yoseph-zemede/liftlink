@@ -96,12 +96,23 @@ api/_server/            compiled server (commit this)
 render.yaml, vercel.json  host settings
 ```
 
-## Design
+## Design and themes
 
-The look comes from the gym itself: the palette is competition weight plates (blue is the one accent, yellow marks
-records), headings and numbers use Barlow Condensed and text uses Barlow (loaded from Google Fonts, with system fonts as
-a fallback), and each set's tick is a plate that fills in when done. Light or dark follows Telegram. Colours and
-spacing are tokens at the top of `web/src/styles.css`.
+A quiet, flat look where the numbers lead: hairline-bordered surfaces instead of heavy shadows, one accent colour, a
+frosted tab bar attached to the screen edge, and one typeface (Geist, loaded from Google Fonts with system fonts as a
+fallback). On the Train tab the only loud element is today's session. While logging, a finished set tints its whole row
+and the tick fills with the accent colour. Elevation is kept for things that float: the tab bar and the rest timer.
+
+**Appearance** (Settings, right under your profile): choose **Auto**, **Light** or **Dark**, and one of eight colour
+themes, each with its own carefully designed light and dark version: Cobalt, Ocean, Forest, Ember, Rose, Violet, Mocha and
+Graphite. The picker previews the light and dark version of every theme side by side.
+Auto follows Telegram, so the app switches when Telegram does. The choice applies instantly and is remembered on the
+device.
+
+**Adding or changing a theme.** Every colour in the app comes from `web/src/themes.ts`; the stylesheet never contains a
+colour. A theme is a name plus eight colours for light and eight for dark, and everything else (lines, pressed states,
+tinted backgrounds) is derived. `npm test` checks the contrast of text, buttons and tags for every theme in both modes
+(WCAG 4.5:1 for text, 7:1 for main text), so a new theme that is hard to read fails the tests instead of shipping.
 
 ## Exercise library
 

@@ -6,6 +6,7 @@ interface TelegramWebApp {
   expand(): void;
   setHeaderColor?(color: string): void;
   setBackgroundColor?(color: string): void;
+  setBottomBarColor?(color: string): void;
   onEvent?(event: string, handler: () => void): void;
   HapticFeedback?: { impactOccurred(s: 'light' | 'medium'): void; notificationOccurred(s: 'success' | 'error'): void };
   openTelegramLink(url: string): void;

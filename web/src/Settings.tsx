@@ -6,6 +6,7 @@ import { DataTools } from './DataTools';
 import { Trainers } from './Trainers';
 import { MemberProfileCard } from './MemberProfile';
 import { CoachProfileCard } from './CoachProfile';
+import { AppearanceSettings } from './AppearanceSettings';
 import { Avatar, PageHead } from './ui';
 import type { Me, User } from './types';
 
@@ -80,6 +81,8 @@ export function Settings({ me, onUser, onRefresh }: { me: Me; onUser: (u: User) 
           </>
         )}
       </div>
+
+      <AppearanceSettings />
 
       <MemberProfileCard unit={unit} onSaved={onRefresh} />
 
