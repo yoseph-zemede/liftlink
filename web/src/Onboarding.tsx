@@ -5,23 +5,18 @@ import type { User } from './types';
 
 type Role = 'member' | 'trainer';
 
-/** First run: who you are (member or trainer), where you train, and your unit. Nothing else is shown until this is done. */
+/** First run: who you are (member or trainer) and your weight unit. Nothing else is shown until this is done. */
 export function Onboarding({ name, onDone }: { name: string; onDone: (user: User) => void }) {
   const [step, setStep] = useState<1 | 2>(1);
   const [role, setRole] = useState<Role | null>(null);
-  const [gym, setGym] = useState('');
-  const [location, setLocation] = useState('');
   const [unit, setUnit] = useState<Unit>('kg');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
 
-  const gymOk = gym.trim().length >= 2;
-  const locationOk = location.trim().length >= 2;
-
   async function finish() {
     setBusy(true); setErr('');
     try {
-      const user = await api<User>('/onboarding', { body: { is_trainer: role === 'trainer', gym_name: gym, location, unit } });
+      const user = await api<User>('/onboarding', { body: { is_trainer: role === 'trainer', unit } });
       onDone(user);
     } catch (e) { setErr((e as Error).message); setBusy(false); }
   }
@@ -57,18 +52,9 @@ export function Onboarding({ name, onDone }: { name: string; onDone: (user: User
       {step === 2 && (
         <>
           <header className="page-head">
-            <h1 className="page-title">Where do you train?</h1>
-            <p className="page-sub">{role === 'trainer' ? 'Your clients see this next to your name.' : 'Your trainer, if you have one, sees this next to your name.'}</p>
+            <h1 className="page-title">Set your weight unit</h1>
+            <p className="page-sub">You can change this and all other preferences anytime in Settings.</p>
           </header>
-          <label className="field">
-            <span>Gym name</span>
-            <input value={gym} maxLength={80} autoComplete="organization" placeholder="For example, Iron Temple Gym" onChange={(e) => setGym(e.target.value)} />
-          </label>
-          <label className="field">
-            <span>Location</span>
-            <input value={location} maxLength={80} autoComplete="address-level2" placeholder="For example, Bole, Addis Ababa" onChange={(e) => setLocation(e.target.value)} />
-            <p className="hint">A city or neighbourhood is enough.</p>
-          </label>
           <div className="field">
             <span>Weight unit</span>
             <div className="segmented" role="group" aria-label="Weight unit">
@@ -80,7 +66,7 @@ export function Onboarding({ name, onDone }: { name: string; onDone: (user: User
           </div>
           {err && <p className="notice" role="alert">{err}</p>}
           <div className="spacer" />
-          <button className="primary" disabled={busy || !gymOk || !locationOk} onClick={finish}>{busy ? 'Saving…' : 'Start training'}</button>
+          <button className="primary" disabled={busy} onClick={finish}>{busy ? 'Saving…' : 'Start training'}</button>
           <button className="ghost" disabled={busy} onClick={() => setStep(1)}>Back</button>
         </>
       )}

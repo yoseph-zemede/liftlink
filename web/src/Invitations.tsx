@@ -95,7 +95,7 @@ export function FindClients() {
           {results.map((r) => (
             <li key={r.user_id} className="person">
               <UserAvatar id={r.user_id} name={r.first_name} has={r.has_photo} version={r.photo_updated_at} />
-              <span className="grow"><strong>{r.first_name}{r.username && <span className="muted"> @{r.username}</span>}</strong><span className="muted">{placeLine(r.gym_name, r.location) || 'No gym added'}</span></span>
+              <span className="grow"><strong>{r.first_name}{r.username && <span className="muted"> @{r.username}</span>}</strong></span>
               {r.relation === 'invited' ? <span className="tag">Invited</span> : <button className="secondary fit" onClick={() => invite(r)}>{r.relation === 'declined' || r.relation === 'ended' ? 'Invite again' : 'Invite'}</button>}
             </li>
           ))}

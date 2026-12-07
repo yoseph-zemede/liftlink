@@ -14,6 +14,8 @@ export class CoachError extends Error {}
 export interface Qualification { title: string; issuer: string | null; year: number | null }
 export interface CoachProfile {
   full_name: string | null;
+  gym_name: string | null;
+  location: string | null;
   bio: string | null;
   specializations: Specialization[];
   expertise: string[];
@@ -92,6 +94,8 @@ export function cleanCoachProfile(input: unknown, now = new Date()): CoachProfil
 
   return {
     full_name: text('Full name', o.full_name, 2, 80),
+    gym_name: text('Gym name', o.gym_name, 2, 80),
+    location: text('Location', o.location, 2, 80),
     bio: text('Biography', o.bio, 10, 1000),
     specializations,
     expertise: tags('Areas of expertise', o.expertise, 10, 40),

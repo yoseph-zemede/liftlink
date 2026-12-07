@@ -3,7 +3,6 @@ import { api, tg } from './api';
 import { Progress } from './Progress';
 import { UserAvatar } from './Photos';
 import { Empty, PageHead } from './ui';
-import { placeLine } from './home';
 import { FindClients } from './Invitations';
 import { ClientProfile } from './MemberProfile';
 import type { Unit } from './plates';
@@ -74,7 +73,6 @@ export function Clients() {
           <UserAvatar id={selected.user_id} name={selected.first_name} has={selected.has_photo} version={selected.photo_updated_at} large />
           <div>
             <h2>{selected.first_name}</h2>
-            <p className="muted">{placeLine(selected.gym_name, selected.location) || 'No gym added'}</p>
           </div>
         </div>
         {msg && <p className="notice" role="status">{msg}</p>}

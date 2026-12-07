@@ -6,7 +6,7 @@ import { placeLine } from './home';
 
 interface Qualification { title: string; issuer: string | null; year: number | null }
 export interface CoachData {
-  full_name: string | null; bio: string | null; specializations: string[]; expertise: string[]; qualifications: Qualification[];
+  full_name: string | null; gym_name: string | null; location: string | null; bio: string | null; specializations: string[]; expertise: string[]; qualifications: Qualification[];
   years_experience: number | null; approach: string | null; languages: string[]; formats: string[]; availability: string | null;
 }
 interface Rating { count: number; average: number | null; distribution: number[] }
@@ -94,7 +94,9 @@ export function CoachProfileView({ id, onClose }: { id: string; onClose: () => v
         <UserAvatar id={coach.id} name={name} has={d.has_photo} version={d.photo_updated_at} large />
         <div className="grow">
           <h2 style={{ margin: 0 }}>{name}</h2>
-          <p className="muted">{placeLine(coach.gym_name, coach.location)}</p>
+          {placeLine(p.gym_name || coach.gym_name, p.location || coach.location) && (
+            <p className="muted">{placeLine(p.gym_name || coach.gym_name, p.location || coach.location)}</p>
+          )}
           <RatingLine average={r.average} count={r.count} />
         </div>
       </div>
@@ -161,7 +163,7 @@ interface EditorLoaded { profile: CoachData; has_photo: boolean; photo_updated_a
 /** Where a trainer builds their public profile. */
 export function CoachProfileEditor({ userId, name, onClose, onSaved, onPhotoChange }: { userId: string; name: string; onClose: () => void; onSaved: () => void; onPhotoChange?: () => void }) {
   const [d, setD] = useState<EditorLoaded | null>(null);
-  const [f, setF] = useState<{ full_name: string; bio: string; specializations: string[]; expertise: string; years: string; approach: string; languages: string; formats: string[]; availability: string; quals: { title: string; issuer: string; year: string }[] } | null>(null);
+  const [f, setF] = useState<{ full_name: string; gym_name: string; location: string; bio: string; specializations: string[]; expertise: string; years: string; approach: string; languages: string; formats: string[]; availability: string; quals: { title: string; issuer: string; year: string }[] } | null>(null);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const [photoVersion, setPhotoVersion] = useState(0);
@@ -170,7 +172,7 @@ export function CoachProfileEditor({ userId, name, onClose, onSaved, onPhotoChan
     setD(x);
     const p = x.profile;
     setF((cur) => cur ?? {
-      full_name: p.full_name ?? '', bio: p.bio ?? '', specializations: p.specializations, expertise: p.expertise.join(', '), years: p.years_experience == null ? '' : String(p.years_experience),
+      full_name: p.full_name ?? '', gym_name: p.gym_name ?? '', location: p.location ?? '', bio: p.bio ?? '', specializations: p.specializations, expertise: p.expertise.join(', '), years: p.years_experience == null ? '' : String(p.years_experience),
       approach: p.approach ?? '', languages: p.languages.join(', '), formats: p.formats, availability: p.availability ?? '',
       quals: p.qualifications.map((q) => ({ title: q.title, issuer: q.issuer ?? '', year: q.year == null ? '' : String(q.year) })),
     });
@@ -185,7 +187,7 @@ export function CoachProfileEditor({ userId, name, onClose, onSaved, onPhotoChan
   async function save() {
     setBusy(true); setErr('');
     try {
-      await api('/coach/profile', { method: 'PUT', body: { full_name: f!.full_name, bio: f!.bio, specializations: f!.specializations, expertise: list(f!.expertise), years_experience: f!.years, approach: f!.approach, languages: list(f!.languages), formats: f!.formats, availability: f!.availability, qualifications: f!.quals } });
+      await api('/coach/profile', { method: 'PUT', body: { full_name: f!.full_name, gym_name: f!.gym_name, location: f!.location, bio: f!.bio, specializations: f!.specializations, expertise: list(f!.expertise), years_experience: f!.years, approach: f!.approach, languages: list(f!.languages), formats: f!.formats, availability: f!.availability, qualifications: f!.quals } });
       onSaved();
     } catch (e) { setErr((e as Error).message); setBusy(false); }
   }
@@ -220,6 +222,10 @@ export function CoachProfileEditor({ userId, name, onClose, onSaved, onPhotoChan
       </div>
 
       <label className="field"><span>Full name</span><input value={f.full_name} maxLength={80} placeholder="The name clients will see" onChange={(e) => set('full_name', e.target.value)} /></label>
+      <div className="two">
+        <label className="field half"><span>Gym name (optional)</span><input value={f.gym_name} maxLength={80} placeholder="For example, Iron Temple Gym" onChange={(e) => set('gym_name', e.target.value)} /></label>
+        <label className="field half"><span>Location (optional)</span><input value={f.location} maxLength={80} placeholder="City or neighbourhood" onChange={(e) => set('location', e.target.value)} /></label>
+      </div>
       <label className="field"><span>Biography</span><textarea value={f.bio} maxLength={1000} placeholder="Who you are and who you help" onChange={(e) => set('bio', e.target.value)} /></label>
 
       <h3>Specializations</h3>

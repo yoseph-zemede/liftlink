@@ -89,6 +89,8 @@ export function cleanCoachProfile(input, now = new Date()) {
         throw new CoachError('One of the training formats is not valid.');
     return {
         full_name: text('Full name', o.full_name, 2, 80),
+        gym_name: text('Gym name', o.gym_name, 2, 80),
+        location: text('Location', o.location, 2, 80),
         bio: text('Biography', o.bio, 10, 1000),
         specializations,
         expertise: tags('Areas of expertise', o.expertise, 10, 40),

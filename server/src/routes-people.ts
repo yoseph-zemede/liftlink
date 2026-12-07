@@ -149,7 +149,7 @@ export function registerPeopleRoutes(app: FastifyInstance) {
   // What a customer sees: who invited them, with the coach's rating, so they can decide.
   app.get('/api/invitations', async (req) => {
     const { rows } = await pool.query(
-      `SELECT cl.id, cl.invited_at, u.id AS coach_id, u.first_name, cp.full_name, u.gym_name, u.location,
+      `SELECT cl.id, cl.invited_at, u.id AS coach_id, u.first_name, cp.full_name, cp.gym_name, cp.location,
               (u.photo IS NOT NULL) AS has_photo, u.photo_updated_at,
               (SELECT round(avg(rating)::numeric, 1) FROM coach_reviews WHERE coach_id = u.id) AS rating_average,
               (SELECT count(*) FROM coach_reviews WHERE coach_id = u.id)::int AS rating_count
@@ -177,13 +177,13 @@ export function registerPeopleRoutes(app: FastifyInstance) {
 
   // ===================== coach profiles and reviews =====================
 
-  const PROFILE_COLUMNS = `full_name, bio, specializations, expertise, qualifications, years_experience, approach, languages, formats, availability`;
+  const PROFILE_COLUMNS = `full_name, gym_name, location, bio, specializations, expertise, qualifications, years_experience, approach, languages, formats, availability`;
 
   async function ownCoachProfile(uid: string) {
     const r = (
       await pool.query(
-        `SELECT cp.full_name, cp.bio, cp.specializations, cp.expertise, cp.qualifications, cp.years_experience,
-                cp.approach, cp.languages, cp.formats, cp.availability,
+        `SELECT cp.full_name, cp.gym_name, cp.location, cp.bio, cp.specializations, cp.expertise, cp.qualifications,
+                cp.years_experience, cp.approach, cp.languages, cp.formats, cp.availability,
                 (u.photo IS NOT NULL) AS has_photo, u.photo_updated_at
          FROM users u LEFT JOIN coach_profiles cp ON cp.user_id = u.id WHERE u.id = $1`,
         [uid],
@@ -286,12 +286,13 @@ export function registerPeopleRoutes(app: FastifyInstance) {
     requireTrainer(req);
     const p: CoachProfile = valid(() => cleanCoachProfile(req.body));
     await pool.query(
-      `INSERT INTO coach_profiles (user_id, full_name, bio, specializations, expertise, qualifications, years_experience, approach, languages, formats, availability, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, now())
-       ON CONFLICT (user_id) DO UPDATE SET full_name = EXCLUDED.full_name, bio = EXCLUDED.bio, specializations = EXCLUDED.specializations,
-         expertise = EXCLUDED.expertise, qualifications = EXCLUDED.qualifications, years_experience = EXCLUDED.years_experience,
-         approach = EXCLUDED.approach, languages = EXCLUDED.languages, formats = EXCLUDED.formats, availability = EXCLUDED.availability, updated_at = now()`,
-      [req.user.id, p.full_name, p.bio, p.specializations, p.expertise, JSON.stringify(p.qualifications), p.years_experience, p.approach, p.languages, p.formats, p.availability],
+      `INSERT INTO coach_profiles (user_id, full_name, gym_name, location, bio, specializations, expertise, qualifications, years_experience, approach, languages, formats, availability, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, now())
+       ON CONFLICT (user_id) DO UPDATE SET full_name = EXCLUDED.full_name, gym_name = EXCLUDED.gym_name, location = EXCLUDED.location,
+         bio = EXCLUDED.bio, specializations = EXCLUDED.specializations, expertise = EXCLUDED.expertise, qualifications = EXCLUDED.qualifications,
+         years_experience = EXCLUDED.years_experience, approach = EXCLUDED.approach, languages = EXCLUDED.languages,
+         formats = EXCLUDED.formats, availability = EXCLUDED.availability, updated_at = now()`,
+      [req.user.id, p.full_name, p.gym_name, p.location, p.bio, p.specializations, p.expertise, JSON.stringify(p.qualifications), p.years_experience, p.approach, p.languages, p.formats, p.availability],
     );
     return ownCoachProfile(req.user.id);
   });
@@ -329,9 +330,10 @@ export function registerPeopleRoutes(app: FastifyInstance) {
     ).rows;
     const link = (await pool.query(`SELECT status, accepted_at FROM coach_links WHERE trainer_id = $1 AND trainee_id = $2`, [id, req.user.id])).rows[0] ?? null;
     const mine = reviews.find((x) => x.client_id === req.user.id) ?? null;
+    const profile = cleanCoachProfile(r ?? {});
     return {
-      coach: { id: coach.id, first_name: coach.first_name, gym_name: coach.gym_name, location: coach.location },
-      profile: cleanCoachProfile(r ?? {}),
+      coach: { id: coach.id, first_name: coach.first_name, gym_name: profile.gym_name, location: profile.location },
+      profile,
       has_photo: Boolean(coach.has_photo),
       photo_updated_at: coach.photo_updated_at ?? null,
       rating: await ratingOf(id),

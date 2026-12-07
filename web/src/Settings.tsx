@@ -11,7 +11,6 @@ import { MemberProfileCard } from './MemberProfile';
 import { CoachProfileCard } from './CoachProfile';
 import { AppearanceSettings } from './AppearanceSettings';
 import { resetAppearance } from './appearance';
-import { placeLine } from './home';
 import { toJpegBase64, UserAvatar } from './Photos';
 import { PinSheet, type PinMode } from './PinLock';
 import { PageHead } from './ui';
@@ -34,9 +33,6 @@ export function Settings({ me, onUser, onRefresh, onReset, onLock }: { me: Me; o
   const weekStart: 0 | 1 = user.week_start === 0 ? 0 : 1;
 
   const [section, setSection] = useState<SettingsTab>('training');
-  const [editing, setEditing] = useState(false);
-  const [gym, setGym] = useState(user.gym_name ?? '');
-  const [location, setLocation] = useState(user.location ?? '');
   const [setup, setSetup] = useState<PlateSetup>(() => loadPlates(unit));
   const [bar, setBar] = useState(String(setup.bar));
   const [diagram, setDiagram] = useState<DiagramPref>(loadDiagramPref);
@@ -90,9 +86,6 @@ export function Settings({ me, onUser, onRefresh, onReset, onLock }: { me: Me; o
     finally { setBusy(false); }
   }
 
-  async function saveProfile() {
-    if (await patch({ gym_name: gym, location })) { setEditing(false); flash('Details saved'); }
-  }
   async function changeUnit(next: Unit) {
     if (next === unit) return;
     const ok = confirm(`Switch to ${next}? This changes labels only. Weights you already logged keep their numbers, so only switch if you will log in ${next} from now on.`);
@@ -151,7 +144,7 @@ export function Settings({ me, onUser, onRefresh, onReset, onLock }: { me: Me; o
             <h2>{user.first_name}</h2>
             <span className="tag">{user.is_trainer ? 'Trainer' : 'Member'}</span>
           </div>
-          <p className="muted">{placeLine(user.gym_name, user.location) || 'Add your gym and location'}</p>
+          {user.username && <p className="muted">@{user.username}</p>}
         </div>
         <input ref={photoInput} type="file" accept="image/*" hidden onChange={(e) => void pickPhoto(e.target.files?.[0])} />
         <div className="settings-hero-actions">
@@ -159,20 +152,7 @@ export function Settings({ me, onUser, onRefresh, onReset, onLock }: { me: Me; o
             {user.has_photo ? 'Change photo' : 'Add photo'}
           </button>
           {user.has_photo && <button className="ghost danger fit" disabled={busy} onClick={removePhoto}>Remove photo</button>}
-          <button className="ghost fit" onClick={() => { setGym(user.gym_name ?? ''); setLocation(user.location ?? ''); setEditing((v) => !v); }}>
-            {editing ? 'Close' : 'Edit gym'}
-          </button>
         </div>
-        {editing && (
-          <div className="settings-hero-edit">
-            <label className="field"><span>Gym name</span><input value={gym} maxLength={80} onChange={(e) => setGym(e.target.value)} /></label>
-            <label className="field"><span>Location</span><input value={location} maxLength={80} onChange={(e) => setLocation(e.target.value)} /></label>
-            <div className="row">
-              <button className="primary fit grow-btn" disabled={busy || gym.trim().length < 2 || location.trim().length < 2} onClick={saveProfile}>Save details</button>
-              <button className="ghost fit" onClick={() => setEditing(false)}>Cancel</button>
-            </div>
-          </div>
-        )}
       </div>
 
       <div className="segmented" role="tablist" aria-label="Settings sections">

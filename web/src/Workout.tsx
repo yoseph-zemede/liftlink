@@ -8,7 +8,7 @@ import {
   DEFAULT_DELOAD, draftFromRoutine, emptyDraft, mmss, newSet, setsFromLast, summarize, toPayload, toggleWarmup,
   type Draft, type DraftExercise, type LastMap, type Routine,
 } from './draft';
-import { formatWeight, greeting, placeLine, resolveDiagramVariant, weekDays } from './home';
+import { formatWeight, greeting, resolveDiagramVariant, weekDays } from './home';
 import { describePlates, platesFor } from './plates';
 import {
   flushPending, loadDiagramPref, loadDraft, loadPlates, loadTrainingPrefs, pendingCount, queueWorkout, saveDraft,
@@ -307,7 +307,7 @@ export function Workout({ user }: { user: User }) {
 
     return (
       <section>
-        <PageHead title={`${greeting(now)}, ${user.first_name}`} sub={placeLine(user.gym_name, user.location) || undefined} />
+        <PageHead title={`${greeting(now)}, ${user.first_name}`} />
 
         {result && (
           <div className="card result celebrate" role="status">

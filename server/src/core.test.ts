@@ -482,11 +482,13 @@ test('goal guidance gives a coach a starting point for each goal and flags limit
 
 test('coach profile: cleaned, tags de-duplicated, qualifications and years checked', () => {
   const p = cleanCoachProfile({
-    full_name: ' Abel  Tesfaye ', bio: 'Strength coach with a focus on beginners.', specializations: ['strength', 'rehab'],
+    full_name: ' Abel  Tesfaye ', gym_name: ' Iron  Temple ', location: ' Addis Ababa ', bio: 'Strength coach with a focus on beginners.', specializations: ['strength', 'rehab'],
     expertise: ['Powerlifting', 'powerlifting', ' Kettlebells '], years_experience: '8', approach: 'Simple plans that you can keep doing.',
     qualifications: [{ title: 'NSCA-CPT', issuer: 'NSCA', year: 2019 }, { title: '', issuer: '', year: '' }], languages: ['Amharic', 'English'], formats: ['online'], availability: 'Weekdays after 5pm',
   }, TODAY);
   assert.equal(p.full_name, 'Abel Tesfaye'.replace(' ', ' ').replace('Abel Tesfaye', 'Abel Tesfaye'));
+  assert.equal(p.gym_name, 'Iron Temple');
+  assert.equal(p.location, 'Addis Ababa');
   assert.deepEqual(p.expertise, ['Powerlifting', 'Kettlebells']);
   assert.equal(p.qualifications.length, 1); // the empty row is ignored
   assert.equal(p.years_experience, 8);
@@ -501,6 +503,8 @@ test('coach profile: invalid input is refused with a clear message', () => {
   bad({ qualifications: [{ title: 'Certified', year: 2999 }] }, /year/);
   bad({ qualifications: [{ issuer: 'Someone' }] }, /needs a title/);
   bad({ bio: 'short' }, /at least 10/);
+  bad({ gym_name: 'A' }, /at least 2/);
+  bad({ location: 'X' }, /at least 2/);
   bad({ expertise: Array.from({ length: 11 }, (_, i) => `skill ${i}`) }, /at most 10/);
   bad({ formats: ['telepathy'] }, /training formats is not valid/);
 });
@@ -771,6 +775,15 @@ test('API routes: DELETE with content-type application/json and empty body works
     if (sql.includes('INSERT INTO member_profiles (user_id, target_weight_kg')) return { rows: [], rowCount: 1 };
     if (sql.startsWith('SELECT target_weight_kg FROM member_profiles')) return { rows: [{ target_weight_kg: 72.5 }], rowCount: 1 };
     if (sql.startsWith('SELECT gender FROM member_profiles')) return { rows: [{ gender: 'female' }], rowCount: 1 };
+    if (sql.startsWith('UPDATE users SET is_trainer = $2')) {
+      return {
+        rows: [{
+          id: String(params[0]), telegram_id: 43, first_name: 'Member', username: 'member', language: 'en',
+          unit: params[4] ?? 'kg', week_start: 1, is_trainer: Boolean(params[1]), gym_name: params[2] ?? null, location: params[3] ?? null,
+          onboarded_at: '2026-12-07T12:00:00Z', discoverable: true, has_photo: false, photo_updated_at: null, has_pin: false,
+        }],
+      };
+    }
     if (sql.startsWith('UPDATE users SET unit = COALESCE')) {
       return {
         rows: [{
@@ -963,6 +976,14 @@ test('API routes: DELETE with content-type application/json and empty body works
   deletedSql.length = 0;
   const resetRes = await app.inject({ method: 'POST', url: '/api/me/reset', headers, payload: {} });
   assert.equal(resetRes.statusCode, 200);
+
+  // Onboarding succeeds without requiring gym_name or location
+  const onboardRes = await app.inject({
+    method: 'POST', url: '/api/onboarding', headers: memberHeaders, payload: { is_trainer: false, unit: 'lb' },
+  });
+  assert.equal(onboardRes.statusCode, 200);
+  assert.equal(onboardRes.json().unit, 'lb');
+  assert.equal(onboardRes.json().gym_name, null);
   assert.equal(resetRes.json().onboarded_at, null);
   assert.equal(resetRes.json().is_trainer, false);
   assert.equal(resetRes.json().has_photo, false);

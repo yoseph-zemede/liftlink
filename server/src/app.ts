@@ -353,15 +353,21 @@ export function buildApp(): FastifyInstance {
     return { user: req.user, ...rows[0], startParam: req.startParam ?? null };
   });
 
-  // First-run setup: role, gym, location and unit in one step. Safe to repeat; it keeps the first completion time.
+  // First-run setup: role and unit. Gym and location are optional (moved to Coach profile).
   app.post('/api/onboarding', async (req) => {
     const b = z
-      .object({ is_trainer: z.boolean(), gym_name: z.string(), location: z.string(), unit: z.enum(['kg', 'lb']).default('kg') })
+      .object({
+        is_trainer: z.boolean(),
+        gym_name: z.string().optional(),
+        location: z.string().optional(),
+        unit: z.enum(['kg', 'lb']).default('kg'),
+      })
       .parse(req.body);
-    const gym = checked(() => cleanGymName(b.gym_name));
-    const location = checked(() => cleanLocation(b.location));
+    const gym = b.gym_name?.trim() ? checked(() => cleanGymName(b.gym_name)) : null;
+    const location = b.location?.trim() ? checked(() => cleanLocation(b.location)) : null;
     const { rows } = await pool.query(
-      `UPDATE users SET is_trainer = $2, gym_name = $3, location = $4, unit = $5, onboarded_at = COALESCE(onboarded_at, now())
+      `UPDATE users SET is_trainer = $2, gym_name = COALESCE($3, gym_name), location = COALESCE($4, location),
+              unit = $5, onboarded_at = COALESCE(onboarded_at, now())
        WHERE id = $1 RETURNING ${USER_COLUMNS}`,
       [req.user.id, b.is_trainer, gym, location, b.unit],
     );
@@ -832,12 +838,14 @@ export function buildApp(): FastifyInstance {
 
   app.get('/api/coach/trainers', async (req) => {
     const { rows } = await pool.query(
-      `SELECT cl.id AS link_id, u.id AS user_id, u.first_name, u.username, u.gym_name, u.location,
+      `SELECT cl.id AS link_id, u.id AS user_id, u.first_name, u.username, cp.gym_name, cp.location,
               (u.photo IS NOT NULL) AS has_photo, u.photo_updated_at,
               cl.can_view_workouts, cl.can_view_body, cl.can_view_photos, cl.can_view_profile,
               (SELECT round(avg(rating)::numeric, 1) FROM coach_reviews WHERE coach_id = u.id) AS rating_average,
               (SELECT count(*) FROM coach_reviews WHERE coach_id = u.id)::int AS rating_count
-       FROM coach_links cl JOIN users u ON u.id = cl.trainer_id
+       FROM coach_links cl
+       JOIN users u ON u.id = cl.trainer_id
+       LEFT JOIN coach_profiles cp ON cp.user_id = u.id
        WHERE cl.trainee_id = $1 AND cl.status = 'active' ORDER BY u.first_name`,
       [req.user.id],
     );

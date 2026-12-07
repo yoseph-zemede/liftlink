@@ -258,4 +258,8 @@ WHERE cp.user_id = u.id AND u.photo IS NULL AND cp.photo IS NOT NULL;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_hash text;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_failed_attempts integer NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_locked_until timestamptz;
+
+-- Gym name and location belong on coach_profiles rather than required for all users.
+ALTER TABLE coach_profiles ADD COLUMN IF NOT EXISTS gym_name text;
+ALTER TABLE coach_profiles ADD COLUMN IF NOT EXISTS location text;
 `;
