@@ -147,7 +147,7 @@ export async function verifyAndFulfillPayment(txRef, runtime) {
         return { paid: true, status: 'paid' };
     if (existing.provider === 'verify_et') {
         if (!rt.verify_et_api_key)
-            throw new HttpError(503, 'Verify.et API key is not configured yet.');
+            throw new HttpError(503, 'This payment method has not been set up yet.');
         const verificationId = existing.chapa_ref;
         const res = verificationId
             ? await pollVerifyEtVerification(rt.verify_et_api_key, verificationId, existing.external_ref ?? existing.tx_ref)
@@ -161,7 +161,7 @@ export async function verifyAndFulfillPayment(txRef, runtime) {
         return applyVerifyEtResult(existing, res);
     }
     if (!rt.secret_key)
-        throw new HttpError(503, 'Chapa secret key is not configured yet.');
+        throw new HttpError(503, 'This payment method has not been set up yet.');
     const verified = await chapaVerifyTransaction(txRef, rt.secret_key);
     if (!verified.paid) {
         if (verified.status === 'failed' || verified.status === 'cancelled') {
@@ -230,9 +230,9 @@ export function registerBillingRoutes(app) {
         }).parse(req.body);
         const rt = await loadBillingRuntime();
         if (!rt.verify_et_enabled)
-            throw new HttpError(400, 'Verify.et payments are currently disabled.');
+            throw new HttpError(400, 'This payment method is currently unavailable.');
         if (!rt.verify_et_api_key)
-            throw new HttpError(503, 'Verify.et API key is not configured yet. Contact support.');
+            throw new HttpError(503, 'This payment method has not been set up yet. Please contact support.');
         const plan = (await pool.query(`SELECT id, name, price, currency, interval_unit, interval_count
          FROM subscription_plans WHERE id = $1 AND active`, [b.plan_id])).rows[0];
         if (!plan)
@@ -246,7 +246,8 @@ export function registerBillingRoutes(app) {
          VALUES ($1, $2, $3, $4, 'verify_et', $5, $6, $7, $8, $9, $10, 'pending')
          RETURNING id, user_id, plan_name, tx_ref, chapa_ref, provider, bank, external_ref, amount, currency, interval_unit, interval_count, status`, [req.user.id, plan.id, plan.name, tx_ref, b.bank, cleanRef, plan.price, plan.currency, plan.interval_unit, plan.interval_count])).rows[0];
         let res = null;
-        let failureMsg = '';
+        let internalReason = '';
+        let customerError = '';
         try {
             res = await submitVerifyEtVerification({
                 apiKey: rt.verify_et_api_key,
@@ -257,8 +258,9 @@ export function registerBillingRoutes(app) {
             });
         }
         catch (e) {
-            failureMsg = e.message || 'Verify.et could not verify this transaction automatically.';
-            await pool.query(`UPDATE payments SET status = 'failed', failure_reason = $2 WHERE id = $1`, [inserted.id, failureMsg]).catch(() => undefined);
+            internalReason = e.message || 'Verification service error.';
+            customerError = 'We could not confirm this transfer automatically right now. You can send it for manual review.';
+            await pool.query(`UPDATE payments SET status = 'failed', failure_reason = $2 WHERE id = $1`, [inserted.id, internalReason]).catch(() => undefined);
         }
         let paid = false;
         let pending = false;
@@ -268,9 +270,9 @@ export function registerBillingRoutes(app) {
             paid = applied.paid;
             status = applied.status;
             pending = status === 'pending';
-            if (status === 'failed' && !failureMsg) {
+            if (status === 'failed') {
                 const stored = (await pool.query(`SELECT failure_reason FROM payments WHERE id = $1`, [inserted.id])).rows[0];
-                failureMsg = stored?.failure_reason || res.error || 'Could not confirm this transaction automatically.';
+                customerError = stored?.failure_reason || res.error || 'We could not confirm this transaction automatically. Please check your reference or send it for manual review.';
             }
         }
         const userRow = (await pool.query(`SELECT onboarded_at, trial_started_at, subscription_expires_at, subscription_plan_name
@@ -284,7 +286,7 @@ export function registerBillingRoutes(app) {
             failed: status === 'failed',
             can_request_review: status === 'failed',
             status,
-            ...(failureMsg ? { error: failureMsg } : {}),
+            ...(customerError ? { error: customerError } : {}),
             subscription: evaluateSubscriptionAccess(userRow ?? req.user, policy),
         };
     });
@@ -300,7 +302,7 @@ export function registerBillingRoutes(app) {
         if (existing.status === 'paid')
             throw new HttpError(400, 'This payment is already verified.');
         if (existing.status === 'rejected')
-            throw new HttpError(400, 'This payment was rejected by an administrator.');
+            throw new HttpError(400, 'This payment could not be approved. Please verify your transfer details or contact support.');
         await pool.query(`UPDATE payments
        SET status = 'pending_review',
            review_note = COALESCE($2, review_note)
@@ -316,9 +318,9 @@ export function registerBillingRoutes(app) {
         }).parse(req.body);
         const rt = await loadBillingRuntime();
         if (!rt.chapa_enabled)
-            throw new HttpError(400, 'Chapa checkout is currently disabled.');
+            throw new HttpError(400, 'This payment method is currently unavailable.');
         if (!rt.secret_key || !rt.public_key) {
-            throw new HttpError(503, 'Chapa payment gateway is not configured yet. Contact support.');
+            throw new HttpError(503, 'This payment method has not been set up yet. Please contact support.');
         }
         const plan = (await pool.query(`SELECT id, name, price, currency, interval_unit, interval_count
          FROM subscription_plans WHERE id = $1 AND active`, [b.plan_id])).rows[0];

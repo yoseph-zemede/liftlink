@@ -41,7 +41,15 @@ interface PlansPayload {
   plans: Plan[];
 }
 
-const TX_STORAGE_KEY = 'll.pending_tx';
+interface PaymentHistoryItem {
+  id: string;
+  plan_name: string;
+  status: string;
+  external_ref: string | null;
+  tx_ref: string;
+  review_note: string | null;
+}
+
 const EMAIL_STORAGE_KEY = 'll.sub.email';
 
 const readStore = (k: string) => {
@@ -57,10 +65,7 @@ const writeStore = (k: string, v: string | null) => {
 const cycleLabel = (count: number, unit: 'day' | 'month' | 'year') =>
   count === 1 ? `/ ${unit}` : `/ ${count} ${unit}s`;
 
-/**
- * Customer billing & checkout screen supporting Verify.et (Telebirr, CBE & Ethiopian banks)
- * and Chapa hosted checkout, toggled by admins in the Admin Console.
- */
+/** Customer billing & subscription screen supporting bank/mobile-money transfer and hosted checkout. */
 export function SubscriptionView({
   subscription,
   onActivated,
@@ -74,30 +79,27 @@ export function SubscriptionView({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [gateway, setGateway] = useState<'verify_et' | 'chapa'>('verify_et');
 
-  // Verify.et form state
+  // Bank / mobile money transfer state
   const [bank, setBank] = useState('telebirr');
   const [reference, setReference] = useState('');
   const [failedTx, setFailedTx] = useState<{ tx_ref: string; error: string } | null>(null);
   const [reviewNote, setReviewNote] = useState('');
-  const [history, setHistory] = useState<{ id: string; plan_name: string; status: string; external_ref: string | null; tx_ref: string; failure_reason: string | null; review_note: string | null }[]>([]);
+  const [history, setHistory] = useState<PaymentHistoryItem[]>([]);
 
-  // Chapa form state
+  // Card / hosted checkout state
   const [email, setEmail] = useState(() => readStore(EMAIL_STORAGE_KEY));
   const [phone, setPhone] = useState('');
 
-  const [pendingTx, setPendingTx] = useState(() => {
-    const fromUrl = new URLSearchParams(window.location.search).get('tx_ref');
-    return fromUrl || readStore(TX_STORAGE_KEY);
-  });
   const [checkoutUrl, setCheckoutUrl] = useState('');
+  const [checkingRedirect, setCheckingRedirect] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [verifying, setVerifying] = useState(false);
   const [err, setErr] = useState('');
   const [msg, setMsg] = useState('');
 
-  const loadHistory = () => api<typeof history>('/billing/history').then(setHistory).catch(() => undefined);
+  const loadHistory = () => api<PaymentHistoryItem[]>('/billing/history').then(setHistory).catch(() => undefined);
 
   useEffect(() => {
+    try { localStorage.removeItem('ll.pending_tx'); } catch { /* clean up legacy key */ }
     api<PlansPayload>('/billing/plans')
       .then((res) => {
         setData(res);
@@ -111,40 +113,27 @@ export function SubscriptionView({
     void loadHistory();
   }, []);
 
-  async function verifyTx(ref: string) {
-    if (!ref) return;
-    setVerifying(true); setErr('');
-    try {
-      const res = await api<{ paid: boolean; status: string }>(`/billing/verify/${encodeURIComponent(ref)}`);
-      if (res.paid) {
-        writeStore(TX_STORAGE_KEY, null);
-        setPendingTx('');
-        setCheckoutUrl('');
-        setMsg('Payment verified! Your subscription is now active.');
-        await onActivated();
-      } else if (res.status === 'failed' || res.status === 'cancelled') {
-        writeStore(TX_STORAGE_KEY, null);
-        setPendingTx('');
-        setErr('The payment could not be verified. Please try again.');
-      } else {
-        setMsg(`Verification status: ${res.status}. Please wait a few seconds and tap Verify again.`);
-      }
-    } catch (e) {
-      setErr((e as Error).message);
-    } finally {
-      setVerifying(false);
-    }
-  }
-
+  // Automatically check Chapa return redirect if tx_ref query parameter is present.
   useEffect(() => {
     const fromUrl = new URLSearchParams(window.location.search).get('tx_ref');
-    if (fromUrl) {
-      writeStore(TX_STORAGE_KEY, fromUrl);
-      void verifyTx(fromUrl);
-    }
+    if (!fromUrl) return;
+    setCheckingRedirect(true);
+    api<{ paid: boolean; status: string }>(`/billing/verify/${encodeURIComponent(fromUrl)}`)
+      .then(async (res) => {
+        if (res.paid) {
+          setMsg('Payment confirmed! Your subscription is now active.');
+          await onActivated();
+        } else if (res.status === 'failed' || res.status === 'cancelled') {
+          setErr('The payment was not completed. Please try again.');
+        } else {
+          setMsg('Your payment is still processing. It will activate automatically once confirmed.');
+        }
+      })
+      .catch((e: Error) => setErr(e.message))
+      .finally(() => setCheckingRedirect(false));
   }, []);
 
-  async function submitVerifyEt(e: React.FormEvent) {
+  async function submitTransfer(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedId) { setErr('Choose a plan first.'); return; }
     if (reference.trim().length < 4) { setErr('Enter the transaction reference from your transfer receipt.'); return; }
@@ -157,17 +146,15 @@ export function SubscriptionView({
         body: { plan_id: selectedId, bank, reference: reference.trim() },
       });
       if (res.paid) {
-        writeStore(TX_STORAGE_KEY, null);
-        setPendingTx('');
         setReference('');
-        setMsg('Payment confirmed via Verify.et! Your subscription is now active.');
+        setMsg('Payment confirmed! Your subscription is now active.');
         await onActivated();
       } else if (res.pending) {
-        writeStore(TX_STORAGE_KEY, res.tx_ref);
-        setPendingTx(res.tx_ref);
-        setMsg('Verification is processing with your bank. Tap Verify payment in a moment.');
+        setReference('');
+        setMsg('Your transfer reference has been received and is awaiting confirmation.');
+        void loadHistory();
       } else if (res.failed && res.can_request_review) {
-        setFailedTx({ tx_ref: res.tx_ref, error: res.error || 'Verify.et could not confirm this transfer automatically.' });
+        setFailedTx({ tx_ref: res.tx_ref, error: res.error || 'We could not confirm this transfer automatically yet.' });
         void loadHistory();
       }
     } catch (ex) {
@@ -188,7 +175,7 @@ export function SubscriptionView({
       setFailedTx(null);
       setReviewNote('');
       setReference('');
-      setMsg('Submitted for manual verification! An administrator will approve your payment shortly.');
+      setMsg('Submitted for review. Our team will confirm your transfer and activate your subscription shortly.');
       await loadHistory();
     } catch (ex) {
       setErr((ex as Error).message);
@@ -200,7 +187,7 @@ export function SubscriptionView({
   async function startChapaCheckout(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedId) { setErr('Choose a plan first.'); return; }
-    if (!email.trim()) { setErr('Enter your email for your Chapa receipt.'); return; }
+    if (!email.trim()) { setErr('Enter your email for your payment receipt.'); return; }
     setBusy(true); setErr(''); setMsg('');
     writeStore(EMAIL_STORAGE_KEY, email.trim());
     try {
@@ -212,9 +199,8 @@ export function SubscriptionView({
           ...(phone.trim() ? { phone_number: phone.trim() } : {}),
         },
       });
-      writeStore(TX_STORAGE_KEY, res.tx_ref);
-      setPendingTx(res.tx_ref);
       setCheckoutUrl(res.checkout_url);
+      setMsg('Complete checkout in the opened window. Your subscription activates automatically once confirmed.');
       if (tg?.openLink) tg.openLink(res.checkout_url);
       else window.open(res.checkout_url, '_blank', 'noopener');
     } catch (ex) {
@@ -261,17 +247,27 @@ export function SubscriptionView({
         </p>
       </div>
 
+      {checkingRedirect && <p className="notice" role="status">Confirming payment status…</p>}
       {msg && <p className="notice" role="status">{msg}</p>}
       {err && <p className="notice" role="alert">{err}</p>}
 
+      {checkoutUrl && (
+        <div className="card">
+          <p className="muted" style={{ marginTop: 0 }}>Didn’t see the checkout window?</p>
+          <a className="secondary" style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', textDecoration: 'none' }} href={checkoutUrl} target="_blank" rel="noreferrer">
+            Open payment page
+          </a>
+        </div>
+      )}
+
       {failedTx && (
         <div className="card" style={{ boxShadow: 'inset 0 0 0 1.5px var(--record), var(--shadow)' }}>
-          <h3 style={{ marginTop: 0 }}>Automatic verification failed</h3>
+          <h3 style={{ marginTop: 0 }}>Could not confirm automatically</h3>
           <p className="muted" style={{ marginTop: 4 }}>{failedTx.error}</p>
-          <p className="muted">Already sent the transfer? Submit this reference for manual verification so an admin can review and approve your subscription.</p>
+          <p className="muted">Already sent the transfer? Send this reference to our team so we can check and activate your plan.</p>
           <label className="field">
             <span>Sender name or note (optional)</span>
-            <input placeholder="e.g. Sent from Abebe / screenshot ref" value={reviewNote} onChange={(e) => setReviewNote(e.target.value)} />
+            <input placeholder="e.g. Sender name or transfer time" value={reviewNote} onChange={(e) => setReviewNote(e.target.value)} />
           </label>
           <div className="row">
             <button type="button" className="primary fit grow-btn" disabled={busy} onClick={requestManualReview}>
@@ -282,44 +278,34 @@ export function SubscriptionView({
         </div>
       )}
 
-      {history.some((h) => h.status === 'pending_review' || h.status === 'rejected') && (
+      {history.some((h) => h.status === 'pending_review' || h.status === 'pending' || h.status === 'rejected') && (
         <div className="card">
-          <h3 style={{ marginTop: 0 }}>Recent payment checks</h3>
-          {history.filter((h) => h.status === 'pending_review' || h.status === 'rejected').slice(0, 3).map((h) => (
-            <div key={h.id} style={{ padding: '6px 0', borderTop: '1px solid var(--line)' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                <strong>{h.plan_name} · {h.external_ref || h.tx_ref}</strong>
-                <span className={`tag${h.status === 'rejected' ? ' danger' : ''}`}>
-                  {h.status === 'pending_review' ? 'Pending admin review' : 'Rejected'}
-                </span>
+          <h3 style={{ marginTop: 0 }}>Payment status</h3>
+          {history
+            .filter((h) => h.status === 'pending_review' || h.status === 'pending' || h.status === 'rejected')
+            .slice(0, 3)
+            .map((h) => (
+              <div key={h.id} style={{ padding: '6px 0', borderTop: '1px solid var(--line)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                  <strong>{h.plan_name} · {h.external_ref || h.tx_ref}</strong>
+                  <span className={`tag${h.status === 'rejected' ? ' danger' : ''}`}>
+                    {h.status === 'pending_review'
+                      ? 'Waiting for verification'
+                      : h.status === 'pending'
+                        ? 'Processing'
+                        : 'Not approved'}
+                  </span>
+                </div>
+                {h.review_note && <p className="muted" style={{ margin: '4px 0 0', fontSize: 13 }}>{h.review_note}</p>}
               </div>
-              {h.review_note && <p className="muted" style={{ margin: '4px 0 0', fontSize: 13 }}>{h.review_note}</p>}
-            </div>
-          ))}
-        </div>
-      )}
-
-      {pendingTx && (
-        <div className="card">
-          <h3>Pending Payment Verification</h3>
-          <p className="muted">Tap Verify below to confirm your payment and unlock your subscription.</p>
-          <div className="row">
-            <button className="primary fit grow-btn" disabled={verifying} onClick={() => verifyTx(pendingTx)}>
-              {verifying ? 'Verifying…' : 'Verify payment'}
-            </button>
-            {checkoutUrl && (
-              <a className="secondary fit" style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none' }} href={checkoutUrl} target="_blank" rel="noreferrer">
-                Re-open Chapa
-              </a>
-            )}
-          </div>
+            ))}
         </div>
       )}
 
       {!data ? (
         <p className="muted">Loading plans…</p>
       ) : data.plans.length === 0 ? (
-        <p className="notice">No subscription plans are currently published.</p>
+        <p className="notice">No subscription plans are available right now. Please check back soon.</p>
       ) : (
         <>
           <div className="sub-plans" role="radiogroup" aria-label="Subscription plans">
@@ -355,78 +341,80 @@ export function SubscriptionView({
 
           {bothOn && (
             <div className="segmented" role="tablist" aria-label="Payment method">
-              <button role="tab" aria-selected={gateway === 'verify_et'} onClick={() => setGateway('verify_et')}>Telebirr / Bank (Verify.et)</button>
-              <button role="tab" aria-selected={gateway === 'chapa'} onClick={() => setGateway('chapa')}>Chapa Checkout</button>
+              <button role="tab" aria-selected={gateway === 'verify_et'} onClick={() => setGateway('verify_et')}>Telebirr / Bank</button>
+              <button role="tab" aria-selected={gateway === 'chapa'} onClick={() => setGateway('chapa')}>Chapa</button>
             </div>
           )}
 
           {!vet?.enabled && !chapa?.enabled && (
-            <p className="notice" role="status">Online payments are temporarily disabled by the administrator. Please check back soon.</p>
+            <p className="notice" role="status">Payment methods have not been set up yet. Please check back later or contact support.</p>
           )}
 
           {gateway === 'verify_et' && vet?.enabled && (
-            <form className="card" onSubmit={submitVerifyEt}>
-              <h3 style={{ marginTop: 0 }}>Pay via Telebirr / Bank Transfer</h3>
-              {(vet.telebirr_account || vet.cbe_account || vet.account_name || vet.instructions) && (
-                <div className="note" style={{ marginBottom: 12 }}>
-                  {selectedPlan && (
-                    <p style={{ margin: '0 0 6px' }}>
-                      <strong>Transfer {Number(selectedPlan.price).toLocaleString()} {selectedPlan.currency}</strong>
-                      {vet.account_name ? ` to ${vet.account_name}` : ''}:
-                    </p>
-                  )}
-                  {vet.telebirr_account && <p style={{ margin: '2px 0' }}>Telebirr: <strong>{vet.telebirr_account}</strong></p>}
-                  {vet.cbe_account && <p style={{ margin: '2px 0' }}>CBE Account: <strong>{vet.cbe_account}</strong></p>}
-                  {vet.instructions && <p style={{ margin: '6px 0 0' }}>{vet.instructions}</p>}
-                </div>
-              )}
+            !vet.ready ? (
+              <p className="notice" role="status">This payment method has not been set up yet. Please check back later or contact support.</p>
+            ) : (
+              <form className="card" onSubmit={submitTransfer}>
+                <h3 style={{ marginTop: 0 }}>Pay via Telebirr / Bank Transfer</h3>
+                {(vet.telebirr_account || vet.cbe_account || vet.account_name || vet.instructions) && (
+                  <div className="note" style={{ marginBottom: 12 }}>
+                    {selectedPlan && (
+                      <p style={{ margin: '0 0 6px' }}>
+                        <strong>Transfer {Number(selectedPlan.price).toLocaleString()} {selectedPlan.currency}</strong>
+                        {vet.account_name ? ` to ${vet.account_name}` : ''}:
+                      </p>
+                    )}
+                    {vet.telebirr_account && <p style={{ margin: '2px 0' }}>Telebirr: <strong>{vet.telebirr_account}</strong></p>}
+                    {vet.cbe_account && <p style={{ margin: '2px 0' }}>CBE Account: <strong>{vet.cbe_account}</strong></p>}
+                    {vet.instructions && <p style={{ margin: '6px 0 0' }}>{vet.instructions}</p>}
+                  </div>
+                )}
 
-              <label className="field" style={{ marginTop: 0 }}>
-                <span>Payment method used</span>
-                <select value={bank} onChange={(e) => setBank(e.target.value)}>
-                  {vet.banks.map((b) => <option key={b.id} value={b.id}>{b.label}</option>)}
-                </select>
-              </label>
+                <label className="field" style={{ marginTop: 0 }}>
+                  <span>Payment method used</span>
+                  <select value={bank} onChange={(e) => setBank(e.target.value)}>
+                    {vet.banks.map((b) => <option key={b.id} value={b.id}>{b.label}</option>)}
+                  </select>
+                </label>
 
-              <label className="field">
-                <span>Transaction reference / Receipt ID</span>
-                <input
-                  required
-                  placeholder={selectedBank?.hint ?? 'Transaction ID / FT reference'}
-                  value={reference}
-                  onChange={(e) => setReference(e.target.value)}
-                />
-                <p className="hint">{selectedBank?.hint}</p>
-              </label>
+                <label className="field">
+                  <span>Transaction reference / Receipt ID</span>
+                  <input
+                    required
+                    placeholder={selectedBank?.hint ?? 'Transaction ID / FT reference'}
+                    value={reference}
+                    onChange={(e) => setReference(e.target.value)}
+                  />
+                  <p className="hint">{selectedBank?.hint}</p>
+                </label>
 
-              {!vet.ready && (
-                <p className="notice" role="status">Verify.et API key has not been configured in Admin → Billing & Plans yet.</p>
-              )}
-              <button className="primary" disabled={busy || !vet.ready}>
-                {busy ? 'Verifying with Verify.et…' : 'Verify & Activate Subscription'}
-              </button>
-            </form>
+                <button className="primary" disabled={busy}>
+                  {busy ? 'Checking transfer…' : 'Submit & Activate'}
+                </button>
+              </form>
+            )
           )}
 
           {gateway === 'chapa' && chapa?.enabled && (
-            <form onSubmit={startChapaCheckout}>
-              <div className="card">
-                <label className="field" style={{ marginTop: 0 }}>
-                  <span>Email address (for Chapa receipt)</span>
-                  <input type="email" required placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
-                </label>
-                <label className="field" style={{ marginBottom: 4 }}>
-                  <span>Phone number (optional)</span>
-                  <input type="tel" placeholder="09xxxxxxxx" value={phone} onChange={(e) => setPhone(e.target.value)} />
-                </label>
-              </div>
-              {!chapa.ready && (
-                <p className="notice" role="status">Chapa API keys have not been configured in Admin → Billing & Plans yet.</p>
-              )}
-              <button className="primary" disabled={busy || !chapa.ready}>
-                {busy ? 'Opening Chapa…' : `Subscribe with Chapa${chapa.mode === 'test' ? ' (Test)' : ''}`}
-              </button>
-            </form>
+            !chapa.ready ? (
+              <p className="notice" role="status">This payment method has not been set up yet. Please check back later or contact support.</p>
+            ) : (
+              <form onSubmit={startChapaCheckout}>
+                <div className="card">
+                  <label className="field" style={{ marginTop: 0 }}>
+                    <span>Email address (for payment receipt)</span>
+                    <input type="email" required placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
+                  </label>
+                  <label className="field" style={{ marginBottom: 4 }}>
+                    <span>Phone number (optional)</span>
+                    <input type="tel" placeholder="09xxxxxxxx" value={phone} onChange={(e) => setPhone(e.target.value)} />
+                  </label>
+                </div>
+                <button className="primary" disabled={busy}>
+                  {busy ? 'Opening checkout…' : 'Continue to payment'}
+                </button>
+              </form>
+            )
           )}
         </>
       )}
