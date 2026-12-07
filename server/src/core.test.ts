@@ -713,6 +713,7 @@ test('API routes: DELETE with content-type application/json and empty body works
   const routines = new Set([ROUTINE_ID]);
   const photos = new Set([PHOTO_ID]);
   const workouts = new Set([WORKOUT_ID]);
+  const userPhotos = new Map<string, Buffer>();
 
   const origQuery = pool.query.bind(pool);
   const origConnect = pool.connect.bind(pool);
@@ -721,13 +722,29 @@ test('API routes: DELETE with content-type application/json and empty body works
     params: unknown[] = [],
   ) => {
     if (sql.includes('INSERT INTO users')) {
+      const tgId = Number(params[0]);
+      const uid = tgId === 43 ? COACH_ID : USER_ID;
       return {
         rows: [{
-          id: USER_ID, telegram_id: 42, first_name: 'Anna', username: 'anna', language: 'en',
-          unit: 'kg', week_start: 1, is_trainer: true, gym_name: 'Iron', location: 'City',
+          id: uid, telegram_id: tgId, first_name: tgId === 43 ? 'Member' : 'Anna', username: 'anna', language: 'en',
+          unit: 'kg', week_start: 1, is_trainer: tgId !== 43, gym_name: 'Iron', location: 'City',
           onboarded_at: '2026-12-01T00:00:00Z', discoverable: true,
+          has_photo: userPhotos.has(uid), photo_updated_at: userPhotos.has(uid) ? '2026-12-07T10:00:00Z' : null,
         }],
       };
+    }
+    if (sql.startsWith('UPDATE users SET photo = $2')) {
+      const uid = String(params[0]);
+      userPhotos.set(uid, params[1] as Buffer);
+      return { rows: [{ photo_updated_at: '2026-12-07T11:00:00Z' }], rowCount: 1 };
+    }
+    if (sql.startsWith('UPDATE users SET photo = NULL')) {
+      userPhotos.delete(String(params[0]));
+      return { rows: [], rowCount: 1 };
+    }
+    if (sql.startsWith('SELECT photo FROM users WHERE id = $1')) {
+      const p = userPhotos.get(String(params[0]));
+      return { rows: p ? [{ photo: p }] : [] };
     }
     if (sql.startsWith('DELETE FROM routines')) {
       const id = String(params[0]);
@@ -814,6 +831,25 @@ test('API routes: DELETE with content-type application/json and empty body works
   // Invalid JSON still returns 400 rather than 500 Something went wrong
   const badJson = await app.inject({ method: 'POST', url: '/api/routines', headers, payload: '{broken' });
   assert.equal(badJson.statusCode, 400);
+
+  // Unified profile photo works for both members (trainees) and trainers
+  const jpegBase64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).toString('base64');
+  const memberHeaders = { 'content-type': 'application/json', 'x-dev-user': '43' };
+  const putMemberPhoto = await app.inject({ method: 'PUT', url: '/api/me/photo', headers: memberHeaders, payload: { image_base64: jpegBase64 } });
+  assert.equal(putMemberPhoto.statusCode, 200);
+  assert.equal(putMemberPhoto.json().has_photo, true);
+
+  const getUserPhoto = await app.inject({ method: 'GET', url: `/api/users/${COACH_ID}/photo`, headers });
+  assert.equal(getUserPhoto.statusCode, 200);
+  assert.equal(getUserPhoto.headers['content-type'], 'image/jpeg');
+
+  const putTrainerPhoto = await app.inject({ method: 'PUT', url: '/api/me/photo', headers, payload: { image_base64: jpegBase64 } });
+  assert.equal(putTrainerPhoto.statusCode, 200);
+  assert.equal((await app.inject({ method: 'GET', url: `/api/coaches/${USER_ID}/photo`, headers: memberHeaders })).statusCode, 200);
+  assert.equal((await app.inject({ method: 'GET', url: `/api/users/${USER_ID}/photo`, headers: memberHeaders })).statusCode, 200);
+
+  assert.equal((await app.inject({ method: 'DELETE', url: '/api/me/photo', headers: memberHeaders })).statusCode, 204);
+  assert.equal((await app.inject({ method: 'GET', url: `/api/users/${COACH_ID}/photo`, headers })).statusCode, 404);
 
   // Import and export routes are removed
   const imp = await app.inject({ method: 'POST', url: '/api/import', headers, payload: '{}' });

@@ -10,6 +10,8 @@ export interface User {
   location: string | null;
   onboarded_at: string | null;
   discoverable: boolean;
+  has_photo?: boolean;
+  photo_updated_at?: string | null;
 }
 
 export interface Me {

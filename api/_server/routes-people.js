@@ -77,7 +77,8 @@ export function registerPeopleRoutes(app) {
         requireTrainer(req);
         const { q } = z.object({ q: z.string().trim().min(2).max(60) }).parse(req.query);
         const term = likeEscape(q.replace(/^@/, ''));
-        const { rows } = await pool.query(`SELECT u.id AS user_id, u.first_name, u.username, u.gym_name, u.location, COALESCE(cl.status, 'none') AS relation
+        const { rows } = await pool.query(`SELECT u.id AS user_id, u.first_name, u.username, u.gym_name, u.location,
+              (u.photo IS NOT NULL) AS has_photo, u.photo_updated_at, COALESCE(cl.status, 'none') AS relation
        FROM users u LEFT JOIN coach_links cl ON cl.trainer_id = $1 AND cl.trainee_id = u.id
        WHERE u.id <> $1 AND u.onboarded_at IS NOT NULL AND u.discoverable
          AND (u.first_name ILIKE $2 OR u.username ILIKE $2) AND COALESCE(cl.status, 'none') <> 'active'
@@ -108,7 +109,8 @@ export function registerPeopleRoutes(app) {
     });
     app.get('/api/coach/invitations', async (req) => {
         requireTrainer(req);
-        const { rows } = await pool.query(`SELECT cl.id, cl.status, cl.invited_at, cl.responded_at, u.first_name, u.gym_name, u.location
+        const { rows } = await pool.query(`SELECT cl.id, cl.status, cl.invited_at, cl.responded_at, u.id AS trainee_id, u.first_name, u.gym_name, u.location,
+              (u.photo IS NOT NULL) AS has_photo, u.photo_updated_at
        FROM coach_links cl JOIN users u ON u.id = cl.trainee_id
        WHERE cl.trainer_id = $1 AND cl.status IN ('invited', 'declined') AND cl.invited_at IS NOT NULL
        ORDER BY cl.invited_at DESC LIMIT 50`, [req.user.id]);
@@ -129,7 +131,8 @@ export function registerPeopleRoutes(app) {
     });
     // What a customer sees: who invited them, with the coach's rating, so they can decide.
     app.get('/api/invitations', async (req) => {
-        const { rows } = await pool.query(`SELECT cl.id, cl.invited_at, u.id AS coach_id, u.first_name, cp.full_name, u.gym_name, u.location, (cp.photo IS NOT NULL) AS has_photo,
+        const { rows } = await pool.query(`SELECT cl.id, cl.invited_at, u.id AS coach_id, u.first_name, cp.full_name, u.gym_name, u.location,
+              (u.photo IS NOT NULL) AS has_photo, u.photo_updated_at,
               (SELECT round(avg(rating)::numeric, 1) FROM coach_reviews WHERE coach_id = u.id) AS rating_average,
               (SELECT count(*) FROM coach_reviews WHERE coach_id = u.id)::int AS rating_count
        FROM coach_links cl JOIN users u ON u.id = cl.trainer_id LEFT JOIN coach_profiles cp ON cp.user_id = u.id
@@ -151,10 +154,41 @@ export function registerPeopleRoutes(app) {
     // ===================== coach profiles and reviews =====================
     const PROFILE_COLUMNS = `full_name, bio, specializations, expertise, qualifications, years_experience, approach, languages, formats, availability`;
     async function ownCoachProfile(uid) {
-        const r = (await pool.query(`SELECT ${PROFILE_COLUMNS}, photo IS NOT NULL AS has_photo FROM coach_profiles WHERE user_id = $1`, [uid])).rows[0];
+        const r = (await pool.query(`SELECT cp.full_name, cp.bio, cp.specializations, cp.expertise, cp.qualifications, cp.years_experience,
+                cp.approach, cp.languages, cp.formats, cp.availability,
+                (u.photo IS NOT NULL) AS has_photo, u.photo_updated_at
+         FROM users u LEFT JOIN coach_profiles cp ON cp.user_id = u.id WHERE u.id = $1`, [uid])).rows[0];
         const profile = cleanCoachProfile(r ?? {});
-        return { profile, has_photo: Boolean(r?.has_photo), completeness: profileCompleteness(profile, Boolean(r?.has_photo)), rating: await ratingOf(uid) };
+        const hasPhoto = Boolean(r?.has_photo);
+        return { profile, has_photo: hasPhoto, photo_updated_at: r?.photo_updated_at ?? null, completeness: profileCompleteness(profile, hasPhoto), rating: await ratingOf(uid) };
     }
+    async function saveUserPhoto(uid, body) {
+        const { image_base64 } = z.object({ image_base64: z.string().min(8).max(220_000) }).parse(body);
+        let bytes;
+        try {
+            bytes = decodeJpeg(image_base64, MAX_THUMB_BYTES);
+        }
+        catch (e) {
+            throw new HttpError(400, e.message);
+        }
+        const { rows } = await pool.query(`UPDATE users SET photo = $2, photo_updated_at = now() WHERE id = $1 RETURNING photo_updated_at`, [uid, bytes]);
+        return { ok: true, has_photo: true, photo_updated_at: rows[0]?.photo_updated_at ?? null };
+    }
+    async function deleteUserPhoto(uid) {
+        await pool.query(`UPDATE users SET photo = NULL, photo_updated_at = NULL WHERE id = $1`, [uid]);
+        await pool.query(`UPDATE coach_profiles SET photo = NULL, photo_updated_at = NULL WHERE user_id = $1`, [uid]);
+    }
+    async function serveUserPhoto(rawId, reply) {
+        const { id } = z.object({ id: uuid }).parse(rawId);
+        const row = (await pool.query(`SELECT photo FROM users WHERE id = $1 AND photo IS NOT NULL`, [id])).rows[0];
+        if (!row)
+            throw new HttpError(404, 'No photo');
+        return reply.header('content-type', 'image/jpeg').header('cache-control', 'private, max-age=3600').send(row.photo);
+    }
+    // Unified profile picture endpoints for all members (trainees and trainers).
+    app.put('/api/me/photo', { bodyLimit: 400 * 1024 }, async (req) => saveUserPhoto(req.user.id, req.body));
+    app.delete('/api/me/photo', async (req, reply) => { await deleteUserPhoto(req.user.id); return reply.code(204).send(); });
+    app.get('/api/users/:id/photo', async (req, reply) => serveUserPhoto(req.params, reply));
     app.get('/api/coach/profile', async (req) => { requireTrainer(req); return ownCoachProfile(req.user.id); });
     app.put('/api/coach/profile', async (req) => {
         requireTrainer(req);
@@ -169,38 +203,30 @@ export function registerPeopleRoutes(app) {
     // The picture is resized to a small JPEG on the phone; here it is checked and stored.
     app.put('/api/coach/profile/photo', { bodyLimit: 400 * 1024 }, async (req) => {
         requireTrainer(req);
-        const { image_base64 } = z.object({ image_base64: z.string().min(8).max(220_000) }).parse(req.body);
-        let bytes;
-        try {
-            bytes = decodeJpeg(image_base64, MAX_THUMB_BYTES);
-        }
-        catch (e) {
-            throw new HttpError(400, e.message);
-        }
-        await pool.query(`INSERT INTO coach_profiles (user_id, photo, photo_updated_at) VALUES ($1, $2, now())
-       ON CONFLICT (user_id) DO UPDATE SET photo = EXCLUDED.photo, photo_updated_at = now()`, [req.user.id, bytes]);
-        return { ok: true };
+        return saveUserPhoto(req.user.id, req.body);
     });
     app.delete('/api/coach/profile/photo', async (req, reply) => {
         requireTrainer(req);
-        await pool.query(`UPDATE coach_profiles SET photo = NULL, photo_updated_at = NULL WHERE user_id = $1`, [req.user.id]);
+        await deleteUserPhoto(req.user.id);
         return reply.code(204).send();
     });
     // A coach's public page: anyone signed in can read it; the review form is only offered to real clients.
     app.get('/api/coaches/:id', async (req) => {
         const { id } = z.object({ id: uuid }).parse(req.params);
-        const coach = (await pool.query(`SELECT id, first_name, gym_name, location FROM users WHERE id = $1 AND is_trainer`, [id])).rows[0];
+        const coach = (await pool.query(`SELECT id, first_name, gym_name, location, (photo IS NOT NULL) AS has_photo, photo_updated_at
+         FROM users WHERE id = $1 AND is_trainer`, [id])).rows[0];
         if (!coach)
             throw new HttpError(404, 'Coach not found');
-        const r = (await pool.query(`SELECT ${PROFILE_COLUMNS}, photo IS NOT NULL AS has_photo FROM coach_profiles WHERE user_id = $1`, [id])).rows[0];
+        const r = (await pool.query(`SELECT ${PROFILE_COLUMNS} FROM coach_profiles WHERE user_id = $1`, [id])).rows[0];
         const reviews = (await pool.query(`SELECT r.id, r.rating, r.body, r.anonymous, r.created_at, r.client_id, u.first_name
          FROM coach_reviews r JOIN users u ON u.id = r.client_id WHERE r.coach_id = $1 ORDER BY r.created_at DESC LIMIT 30`, [id])).rows;
         const link = (await pool.query(`SELECT status, accepted_at FROM coach_links WHERE trainer_id = $1 AND trainee_id = $2`, [id, req.user.id])).rows[0] ?? null;
         const mine = reviews.find((x) => x.client_id === req.user.id) ?? null;
         return {
-            coach,
+            coach: { id: coach.id, first_name: coach.first_name, gym_name: coach.gym_name, location: coach.location },
             profile: cleanCoachProfile(r ?? {}),
-            has_photo: Boolean(r?.has_photo),
+            has_photo: Boolean(coach.has_photo),
+            photo_updated_at: coach.photo_updated_at ?? null,
             rating: await ratingOf(id),
             reviews: reviews.map((x) => ({
                 id: x.id, rating: x.rating, body: x.body, created_at: x.created_at, mine: x.client_id === req.user.id,
@@ -210,13 +236,7 @@ export function registerPeopleRoutes(app) {
             can_review: id === req.user.id ? { allowed: false, reason: 'This is your own profile.' } : reviewEligibility(link, new Date(), config.reviewMinDays),
         };
     });
-    app.get('/api/coaches/:id/photo', async (req, reply) => {
-        const { id } = z.object({ id: uuid }).parse(req.params);
-        const row = (await pool.query(`SELECT photo FROM coach_profiles WHERE user_id = $1 AND photo IS NOT NULL`, [id])).rows[0];
-        if (!row)
-            throw new HttpError(404, 'No photo');
-        return reply.header('content-type', 'image/jpeg').header('cache-control', 'private, max-age=3600').send(row.photo);
-    });
+    app.get('/api/coaches/:id/photo', async (req, reply) => serveUserPhoto(req.params, reply));
     app.put('/api/coaches/:id/review', async (req, reply) => {
         const { id } = z.object({ id: uuid }).parse(req.params);
         if (id === req.user.id)

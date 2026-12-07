@@ -28,9 +28,11 @@ interface User {
   location: string | null;
   onboarded_at: string | null;
   discoverable: boolean;
+  has_photo: boolean;
+  photo_updated_at: string | null;
 }
 
-const USER_COLUMNS = 'id, telegram_id, first_name, username, language, unit, week_start, is_trainer, gym_name, location, onboarded_at, discoverable';
+const USER_COLUMNS = 'id, telegram_id, first_name, username, language, unit, week_start, is_trainer, gym_name, location, onboarded_at, discoverable, (photo IS NOT NULL) AS has_photo, photo_updated_at';
 
 /** Runs a profile check and turns its error into a 400 the app can show. */
 function checked<T>(fn: () => T): T {
@@ -673,6 +675,7 @@ export function buildApp(): FastifyInstance {
   app.get('/api/coach/clients', async (req) => {
     const { rows } = await pool.query(
       `SELECT cl.id AS link_id, u.id AS user_id, u.first_name, u.username, u.unit, u.gym_name, u.location,
+              (u.photo IS NOT NULL) AS has_photo, u.photo_updated_at,
               cl.can_view_workouts, cl.can_view_body, cl.can_view_photos, cl.can_view_profile, cl.accepted_at,
               CASE WHEN cl.can_view_workouts THEN (SELECT max(started_at) FROM workouts w WHERE w.user_id = u.id) END AS last_workout,
               CASE WHEN cl.can_view_workouts THEN (SELECT count(*) FROM workouts w WHERE w.user_id = u.id AND w.started_at > now() - interval '7 days')::int END AS workouts_7d
@@ -686,6 +689,7 @@ export function buildApp(): FastifyInstance {
   app.get('/api/coach/trainers', async (req) => {
     const { rows } = await pool.query(
       `SELECT cl.id AS link_id, u.id AS user_id, u.first_name, u.username, u.gym_name, u.location,
+              (u.photo IS NOT NULL) AS has_photo, u.photo_updated_at,
               cl.can_view_workouts, cl.can_view_body, cl.can_view_photos, cl.can_view_profile,
               (SELECT round(avg(rating)::numeric, 1) FROM coach_reviews WHERE coach_id = u.id) AS rating_average,
               (SELECT count(*) FROM coach_reviews WHERE coach_id = u.id)::int AS rating_count

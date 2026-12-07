@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, apiBlob, haptic } from './api';
 import { fitWithin } from './imagefit';
+import { Avatar } from './ui';
 
 interface Photo { id: string; taken_on: string; note: string | null }
 
@@ -15,6 +16,25 @@ export function useAuthedImage(path: string | null) {
     return () => { cancelled = true; if (made) URL.revokeObjectURL(made); };
   }, [path]);
   return url;
+}
+
+/** Unified user avatar (shared across trainer and trainee views), falling back to initials. */
+export function UserAvatar({
+  id,
+  name,
+  has,
+  version,
+  large,
+}: {
+  id: string;
+  name: string;
+  has?: boolean;
+  version?: string | number | null;
+  large?: boolean;
+}) {
+  const src = useAuthedImage(has ? `/users/${id}/photo?v=${encodeURIComponent(String(version ?? 0))}` : null);
+  if (!src) return <Avatar name={name} large={large} />;
+  return <img className={`avatar-img${large ? ' lg' : ''}`} src={src} alt={`${name}, profile picture`} />;
 }
 
 /** Re-encodes a picked image as a JPEG no larger than `maxDim`, returned as base64 without the data: prefix. */

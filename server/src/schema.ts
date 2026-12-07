@@ -245,4 +245,12 @@ CREATE TABLE IF NOT EXISTS coach_reviews (
   CHECK (coach_id <> client_id)
 );
 CREATE INDEX IF NOT EXISTS coach_reviews_coach_idx ON coach_reviews (coach_id, created_at DESC);
+
+-- Unified profile picture on users (shared across trainer and trainee views).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS photo bytea;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS photo_updated_at timestamptz;
+UPDATE users u
+SET photo = cp.photo, photo_updated_at = COALESCE(cp.photo_updated_at, now())
+FROM coach_profiles cp
+WHERE cp.user_id = u.id AND u.photo IS NULL AND cp.photo IS NOT NULL;
 `;

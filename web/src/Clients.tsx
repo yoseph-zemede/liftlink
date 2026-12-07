@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { api, tg } from './api';
 import { Progress } from './Progress';
-import { Avatar, Empty, PageHead } from './ui';
+import { UserAvatar } from './Photos';
+import { Empty, PageHead } from './ui';
 import { placeLine } from './home';
 import { FindClients } from './Invitations';
 import { ClientProfile } from './MemberProfile';
@@ -9,6 +10,7 @@ import type { Unit } from './plates';
 
 interface Client {
   link_id: string; user_id: string; first_name: string; unit: Unit; gym_name: string | null; location: string | null;
+  has_photo?: boolean; photo_updated_at?: string | null;
   last_workout: string | null; workouts_7d: number | null;
   can_view_workouts: boolean; can_view_body: boolean; can_view_photos: boolean; can_view_profile: boolean;
 }
@@ -69,7 +71,7 @@ export function Clients() {
       <section>
         <button className="ghost" onClick={() => { setSelected(null); setMsg(''); }}>Back to clients</button>
         <div className="profile" style={{ margin: '8px 0 6px' }}>
-          <Avatar name={selected.first_name} large />
+          <UserAvatar id={selected.user_id} name={selected.first_name} has={selected.has_photo} version={selected.photo_updated_at} large />
           <div>
             <h2>{selected.first_name}</h2>
             <p className="muted">{placeLine(selected.gym_name, selected.location) || 'No gym added'}</p>
@@ -96,7 +98,7 @@ export function Clients() {
           {clients.map((c) => (
             <li key={c.link_id}>
               <button className="item" onClick={() => setSelected(c)}>
-                <Avatar name={c.first_name} />
+                <UserAvatar id={c.user_id} name={c.first_name} has={c.has_photo} version={c.photo_updated_at} />
                 <span className="grow">
                   <strong>{c.first_name}</strong>
                   <span className="muted">

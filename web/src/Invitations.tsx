@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { api } from './api';
-import { CoachPhoto, CoachProfileView, RatingLine } from './CoachProfile';
+import { CoachProfileView, RatingLine } from './CoachProfile';
+import { UserAvatar } from './Photos';
 import { placeLine } from './home';
-import { Avatar } from './ui';
 
 interface Invite {
-  id: string; coach_id: string; first_name: string; full_name: string | null; gym_name: string | null; location: string | null; has_photo: boolean;
+  id: string; coach_id: string; first_name: string; full_name: string | null; gym_name: string | null; location: string | null;
+  has_photo: boolean; photo_updated_at?: string | null;
   rating_average: number | null; rating_count: number;
 }
 
@@ -31,7 +32,7 @@ export function InvitationInbox({ onChange }: { onChange: () => void }) {
       {items.map((i) => (
         <div className="card invite" key={i.id}>
           <div className="profile">
-            <CoachPhoto id={i.coach_id} name={i.full_name || i.first_name} has={i.has_photo} />
+            <UserAvatar id={i.coach_id} name={i.full_name || i.first_name} has={i.has_photo} version={i.photo_updated_at} />
             <div className="grow">
               <h3 style={{ margin: 0 }}>{i.full_name || i.first_name}</h3>
               <p className="muted">{placeLine(i.gym_name, i.location) || 'Trainer'}</p>
@@ -51,8 +52,8 @@ export function InvitationInbox({ onChange }: { onChange: () => void }) {
   );
 }
 
-interface Found { user_id: string; first_name: string; username: string | null; gym_name: string | null; location: string | null; relation: string }
-interface Sent { id: string; status: 'invited' | 'declined'; first_name: string; gym_name: string | null; location: string | null }
+interface Found { user_id: string; first_name: string; username: string | null; gym_name: string | null; location: string | null; has_photo?: boolean; photo_updated_at?: string | null; relation: string }
+interface Sent { id: string; trainee_id: string; status: 'invited' | 'declined'; first_name: string; gym_name: string | null; location: string | null; has_photo?: boolean; photo_updated_at?: string | null }
 
 /** A coach finds people already on the platform and invites them directly, and sees invitations still waiting. */
 export function FindClients() {
@@ -93,7 +94,7 @@ export function FindClients() {
         <ul className="list">
           {results.map((r) => (
             <li key={r.user_id} className="person">
-              <Avatar name={r.first_name} />
+              <UserAvatar id={r.user_id} name={r.first_name} has={r.has_photo} version={r.photo_updated_at} />
               <span className="grow"><strong>{r.first_name}{r.username && <span className="muted"> @{r.username}</span>}</strong><span className="muted">{placeLine(r.gym_name, r.location) || 'No gym added'}</span></span>
               {r.relation === 'invited' ? <span className="tag">Invited</span> : <button className="secondary fit" onClick={() => invite(r)}>{r.relation === 'declined' || r.relation === 'ended' ? 'Invite again' : 'Invite'}</button>}
             </li>
@@ -106,7 +107,7 @@ export function FindClients() {
           <ul className="list">
             {sent.map((s) => (
               <li key={s.id} className="person">
-                <Avatar name={s.first_name} />
+                <UserAvatar id={s.trainee_id} name={s.first_name} has={s.has_photo} version={s.photo_updated_at} />
                 <span className="grow"><strong>{s.first_name}</strong><span className="muted">{s.status === 'invited' ? 'Waiting for an answer' : 'Declined'}</span></span>
                 {s.status === 'invited' && <button className="ghost danger" onClick={() => cancel(s)}>Cancel</button>}
               </li>

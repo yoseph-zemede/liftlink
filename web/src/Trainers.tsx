@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { api } from './api';
-import { Avatar } from './ui';
+import { UserAvatar } from './Photos';
 import { placeLine } from './home';
 import { CoachProfileView, RatingLine } from './CoachProfile';
 
 interface Trainer {
   link_id: string; user_id: string; first_name: string; gym_name: string | null; location: string | null;
+  has_photo?: boolean; photo_updated_at?: string | null;
   rating_average: number | null; rating_count: number;
   can_view_workouts: boolean; can_view_body: boolean; can_view_photos: boolean; can_view_profile: boolean;
 }
@@ -39,7 +40,7 @@ export function Trainers() {
       {trainers?.map((t) => (
         <div className="card" key={t.link_id}>
           <div className="profile">
-            <Avatar name={t.first_name} />
+            <UserAvatar id={t.user_id} name={t.first_name} has={t.has_photo} version={t.photo_updated_at} />
             <div>
               <h3 style={{ margin: 0 }}>{t.first_name}</h3>
               <p className="muted">{placeLine(t.gym_name, t.location) || 'Trainer'}</p>

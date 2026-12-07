@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from './api';
 import { FORMAT_LABELS, SPECIALIZATION_LABELS } from './fitness';
-import { toJpegBase64, useAuthedImage } from './Photos';
-import { Avatar } from './ui';
+import { toJpegBase64, UserAvatar } from './Photos';
 import { placeLine } from './home';
 
 interface Qualification { title: string; issuer: string | null; year: number | null }
@@ -14,7 +13,7 @@ interface Rating { count: number; average: number | null; distribution: number[]
 interface Review { id: string; rating: number; body: string | null; created_at: string; mine: boolean; author: string; verified: boolean }
 interface PublicCoach {
   coach: { id: string; first_name: string; gym_name: string | null; location: string | null };
-  profile: CoachData; has_photo: boolean; rating: Rating; reviews: Review[];
+  profile: CoachData; has_photo: boolean; photo_updated_at?: string | null; rating: Rating; reviews: Review[];
   my_review: { rating: number; body: string | null; anonymous: boolean } | null;
   can_review: { allowed: boolean; reason?: string };
 }
@@ -46,12 +45,6 @@ function StarPicker({ value, onChange }: { value: number; onChange: (n: number) 
       ))}
     </div>
   );
-}
-
-export function CoachPhoto({ id, name, has, version = 0, large }: { id: string; name: string; has: boolean; version?: number; large?: boolean }) {
-  const src = useAuthedImage(has ? `/coaches/${id}/photo?v=${version}` : null);
-  if (!src) return <Avatar name={name} large={large} />;
-  return <img className={`avatar-img${large ? ' lg' : ''}`} src={src} alt={`${name}, profile picture`} />;
 }
 
 const when = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
@@ -98,7 +91,7 @@ export function CoachProfileView({ id, onClose }: { id: string; onClose: () => v
   return shell(
     <>
       <div className="coach-head">
-        <CoachPhoto id={coach.id} name={name} has={d.has_photo} large />
+        <UserAvatar id={coach.id} name={name} has={d.has_photo} version={d.photo_updated_at} large />
         <div className="grow">
           <h2 style={{ margin: 0 }}>{name}</h2>
           <p className="muted">{placeLine(coach.gym_name, coach.location)}</p>
@@ -163,10 +156,10 @@ export function CoachProfileView({ id, onClose }: { id: string; onClose: () => v
   );
 }
 
-interface EditorLoaded { profile: CoachData; has_photo: boolean; completeness: { percent: number; missing: string[] }; rating: Rating }
+interface EditorLoaded { profile: CoachData; has_photo: boolean; photo_updated_at?: string | null; completeness: { percent: number; missing: string[] }; rating: Rating }
 
 /** Where a trainer builds their public profile. */
-export function CoachProfileEditor({ userId, name, onClose, onSaved }: { userId: string; name: string; onClose: () => void; onSaved: () => void }) {
+export function CoachProfileEditor({ userId, name, onClose, onSaved, onPhotoChange }: { userId: string; name: string; onClose: () => void; onSaved: () => void; onPhotoChange?: () => void }) {
   const [d, setD] = useState<EditorLoaded | null>(null);
   const [f, setF] = useState<{ full_name: string; bio: string; specializations: string[]; expertise: string; years: string; approach: string; languages: string; formats: string[]; availability: string; quals: { title: string; issuer: string; year: string }[] } | null>(null);
   const [err, setErr] = useState('');
@@ -199,8 +192,12 @@ export function CoachProfileEditor({ userId, name, onClose, onSaved }: { userId:
   async function pickPhoto(file: File | undefined) {
     if (!file) return;
     setErr('');
-    try { await api('/coach/profile/photo', { method: 'PUT', body: { image_base64: await toJpegBase64(file, 400, 0.8) } }); setPhotoVersion((v) => v + 1); await load(); }
-    catch (e) { setErr((e as Error).message); }
+    try {
+      await api('/me/photo', { method: 'PUT', body: { image_base64: await toJpegBase64(file, 400, 0.8) } });
+      setPhotoVersion((v) => v + 1);
+      await load();
+      onPhotoChange?.();
+    } catch (e) { setErr((e as Error).message); }
   }
 
   return (
@@ -210,13 +207,13 @@ export function CoachProfileEditor({ userId, name, onClose, onSaved }: { userId:
       <p className="muted">{d.completeness.percent === 100 ? 'Your profile is complete.' : `${d.completeness.percent}% complete. Add ${d.completeness.missing.slice(0, 2).join(' and ')}.`}</p>
 
       <div className="coach-head" style={{ marginTop: 14 }}>
-        <CoachPhoto id={userId} name={f.full_name || name} has={d.has_photo} version={photoVersion} large />
+        <UserAvatar id={userId} name={f.full_name || name} has={d.has_photo} version={d.photo_updated_at ?? photoVersion} large />
         <div className="grow">
           <input id="coach-photo" type="file" accept="image/*" hidden onChange={(e) => void pickPhoto(e.target.files?.[0])} />
           <button className="secondary fit" onClick={() => document.getElementById('coach-photo')?.click()}>{d.has_photo ? 'Change picture' : 'Add a picture'}</button>
           {d.has_photo && <button className="ghost danger" onClick={async () => {
             setErr('');
-            try { await api('/coach/profile/photo', { method: 'DELETE' }); setPhotoVersion((v) => v + 1); await load(); }
+            try { await api('/me/photo', { method: 'DELETE' }); setPhotoVersion((v) => v + 1); await load(); onPhotoChange?.(); }
             catch (e) { setErr((e as Error).message); }
           }}>Remove</button>}
         </div>
@@ -260,11 +257,11 @@ export function CoachProfileEditor({ userId, name, onClose, onSaved }: { userId:
 }
 
 /** The trainer's own profile card in Settings: how complete it is, edit it, and preview what clients see. */
-export function CoachProfileCard({ userId, name }: { userId: string; name: string }) {
+export function CoachProfileCard({ userId, name, photoVersion, onPhotoChange }: { userId: string; name: string; photoVersion?: string | null; onPhotoChange?: () => void }) {
   const [info, setInfo] = useState<{ completeness: { percent: number; missing: string[] }; rating: Rating } | null>(null);
   const [mode, setMode] = useState<'edit' | 'preview' | null>(null);
   const load = () => api<{ completeness: { percent: number; missing: string[] }; rating: Rating }>('/coach/profile').then(setInfo).catch(() => undefined);
-  useEffect(() => { void load(); }, []);
+  useEffect(() => { void load(); }, [photoVersion]);
   return (
     <div className="card">
       <h3>Your coach profile</h3>
@@ -280,7 +277,7 @@ export function CoachProfileCard({ userId, name }: { userId: string; name: strin
         <button className="primary fit grow-btn" onClick={() => setMode('edit')}>Edit profile</button>
         <button className="secondary fit grow-btn" onClick={() => setMode('preview')}>Preview</button>
       </div>
-      {mode === 'edit' && <CoachProfileEditor userId={userId} name={name} onClose={() => setMode(null)} onSaved={() => { setMode(null); void load(); }} />}
+      {mode === 'edit' && <CoachProfileEditor userId={userId} name={name} onClose={() => setMode(null)} onSaved={() => { setMode(null); void load(); }} onPhotoChange={() => { void load(); onPhotoChange?.(); }} />}
       {mode === 'preview' && <CoachProfileView id={userId} onClose={() => setMode(null)} />}
     </div>
   );

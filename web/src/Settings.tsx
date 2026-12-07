@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { api } from './api';
 import { STANDARD_PLATES, type Unit } from './plates';
 import { loadPlates, savePlates, type PlateSetup } from './store';
@@ -6,7 +6,8 @@ import { Trainers } from './Trainers';
 import { MemberProfileCard } from './MemberProfile';
 import { CoachProfileCard } from './CoachProfile';
 import { AppearanceSettings } from './AppearanceSettings';
-import { Avatar, PageHead } from './ui';
+import { toJpegBase64, UserAvatar } from './Photos';
+import { PageHead } from './ui';
 import type { Me, User } from './types';
 
 export function Settings({ me, onUser, onRefresh }: { me: Me; onUser: (u: User) => void; onRefresh: () => void }) {
@@ -20,6 +21,7 @@ export function Settings({ me, onUser, onRefresh }: { me: Me; onUser: (u: User) 
   const [err, setErr] = useState('');
   const [saved, setSaved] = useState('');
   const [busy, setBusy] = useState(false);
+  const photoInput = useRef<HTMLInputElement>(null);
 
   const flash = (text: string) => { setSaved(text); setTimeout(() => setSaved(''), 2000); };
   const patch = async (body: Record<string, unknown>) => {
@@ -28,6 +30,30 @@ export function Settings({ me, onUser, onRefresh }: { me: Me; onUser: (u: User) 
     catch (e) { setErr((e as Error).message); return null; }
     finally { setBusy(false); }
   };
+
+  async function pickPhoto(file: File | undefined) {
+    if (!file) return;
+    setErr(''); setBusy(true);
+    try {
+      const image_base64 = await toJpegBase64(file, 400, 0.8);
+      const res = await api<{ has_photo: boolean; photo_updated_at: string | null }>('/me/photo', { method: 'PUT', body: { image_base64 } });
+      onUser({ ...user, has_photo: res.has_photo, photo_updated_at: res.photo_updated_at });
+      flash('Picture saved');
+    } catch (e) { setErr((e as Error).message); }
+    finally {
+      setBusy(false);
+      if (photoInput.current) photoInput.current.value = '';
+    }
+  }
+  async function removePhoto() {
+    setErr(''); setBusy(true);
+    try {
+      await api('/me/photo', { method: 'DELETE' });
+      onUser({ ...user, has_photo: false, photo_updated_at: null });
+      flash('Picture removed');
+    } catch (e) { setErr((e as Error).message); }
+    finally { setBusy(false); }
+  }
 
   async function saveProfile() {
     if (await patch({ gym_name: gym, location })) { setEditing(false); flash('Details saved'); }
@@ -59,11 +85,18 @@ export function Settings({ me, onUser, onRefresh }: { me: Me; onUser: (u: User) 
 
       <div className="card">
         <div className="profile">
-          <Avatar name={user.first_name} large />
+          <UserAvatar id={user.id} name={user.first_name} has={user.has_photo} version={user.photo_updated_at} large />
           <div>
             <h2>{user.first_name}</h2>
             <span className="tag">{user.is_trainer ? 'Trainer' : 'Member'}</span>
           </div>
+        </div>
+        <input ref={photoInput} type="file" accept="image/*" hidden onChange={(e) => void pickPhoto(e.target.files?.[0])} />
+        <div className="row">
+          <button className="ghost" disabled={busy} onClick={() => photoInput.current?.click()}>
+            {user.has_photo ? 'Change picture' : 'Add profile picture'}
+          </button>
+          {user.has_photo && <button className="ghost danger" disabled={busy} onClick={removePhoto}>Remove</button>}
         </div>
         {!editing ? (
           <>
@@ -85,7 +118,7 @@ export function Settings({ me, onUser, onRefresh }: { me: Me; onUser: (u: User) 
 
       <MemberProfileCard unit={unit} onSaved={onRefresh} />
 
-      {user.is_trainer && <CoachProfileCard userId={user.id} name={user.first_name} />}
+      {user.is_trainer && <CoachProfileCard userId={user.id} name={user.first_name} photoVersion={user.photo_updated_at} onPhotoChange={onRefresh} />}
 
       {user.is_trainer ? (
         <div className="card">
