@@ -19,4 +19,6 @@ export const config = {
     // Days a client must have worked with a coach before they can review them. Set 0 to test reviews straight away.
     reviewMinDays: Number(process.env.REVIEW_MIN_DAYS ?? 7),
     allowDevAuth: process.env.ALLOW_DEV_AUTH === '1' && process.env.NODE_ENV !== 'production',
+    adminKey: process.env.ADMIN_KEY ?? '',
+    adminSessionSecret: process.env.ADMIN_SESSION_SECRET ?? '',
 };

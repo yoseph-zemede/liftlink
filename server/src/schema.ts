@@ -262,4 +262,31 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_locked_until timestamptz;
 -- Gym name and location belong on coach_profiles rather than required for all users.
 ALTER TABLE coach_profiles ADD COLUMN IF NOT EXISTS gym_name text;
 ALTER TABLE coach_profiles ADD COLUMN IF NOT EXISTS location text;
+
+-- User suspension & Admin Portal accounts + immutable audit trail.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS suspended boolean NOT NULL DEFAULT false;
+
+CREATE TABLE IF NOT EXISTS admin_users (
+  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  email         text NOT NULL UNIQUE,
+  name          text NOT NULL,
+  role          text NOT NULL CHECK (role IN ('owner', 'sysadmin', 'support', 'developer')),
+  password_hash text NOT NULL,
+  active        boolean NOT NULL DEFAULT true,
+  last_login_at timestamptz,
+  created_at    timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS admin_audit_logs (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  admin_id    uuid REFERENCES admin_users(id) ON DELETE SET NULL,
+  admin_email text NOT NULL,
+  admin_role  text NOT NULL,
+  action      text NOT NULL,
+  target_type text,
+  target_id   text,
+  details     jsonb NOT NULL DEFAULT '{}',
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS admin_audit_created_idx ON admin_audit_logs (created_at DESC);
 `;

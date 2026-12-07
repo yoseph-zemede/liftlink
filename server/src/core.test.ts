@@ -719,6 +719,7 @@ test('API routes: DELETE with content-type application/json and empty body works
   const workouts = new Set([WORKOUT_ID]);
   const userPhotos = new Map<string, Buffer>();
   const pinState = new Map<string, { pin_hash: string | null; pin_failed_attempts: number; pin_locked_until: Date | null }>();
+  const adminUsers: { id: string; email: string; name: string; role: string; password_hash: string; active: boolean }[] = [];
 
   const origQuery = pool.query.bind(pool);
   const origConnect = pool.connect.bind(pool);
@@ -875,6 +876,35 @@ test('API routes: DELETE with content-type application/json and empty body works
     if (sql.startsWith('UPDATE users SET pin_hash = NULL')) {
       pinState.set(String(params[0]), { pin_hash: null, pin_failed_attempts: 0, pin_locked_until: null });
       return { rows: [], rowCount: 1 };
+    }
+    if (sql.includes('SELECT count(*)::int AS n FROM admin_users')) {
+      return { rows: [{ n: adminUsers.length }] };
+    }
+    if (sql.startsWith('INSERT INTO admin_users')) {
+      const id = adminUsers.length === 0 ? USER_ID : COACH_ID;
+      const isBootstrap = sql.includes("'owner'");
+      const row = isBootstrap
+        ? { id, email: String(params[0]), name: String(params[1]), role: 'owner', password_hash: String(params[2]), active: true }
+        : { id, email: String(params[0]), name: String(params[1]), role: String(params[2]), password_hash: String(params[3]), active: true };
+      adminUsers.push(row);
+      return { rows: [row] };
+    }
+    if (sql.includes('FROM admin_users WHERE email = $1')) {
+      const u = adminUsers.find((x) => x.email === String(params[0]));
+      return { rows: u ? [u] : [] };
+    }
+    if (sql.includes('FROM admin_users WHERE id = $1')) {
+      const u = adminUsers.find((x) => x.id === String(params[0]));
+      return { rows: u ? [u] : [] };
+    }
+    if (sql.includes('FROM admin_users') && sql.includes('ORDER BY')) {
+      return { rows: adminUsers };
+    }
+    if (sql.startsWith('SELECT id, first_name FROM users WHERE id = $1')) {
+      return { rows: [{ id: String(params[0]), first_name: 'Anna' }] };
+    }
+    if (sql.includes('FROM admin_audit_logs')) {
+      return { rows: [] };
     }
     return { rows: [], rowCount: 0 };
   };
@@ -1095,6 +1125,68 @@ test('API routes: DELETE with content-type application/json and empty body works
   }
   const lockedRes = await app.inject({ method: 'POST', url: '/api/me/pin/verify', headers, payload: { pin: '0000' } });
   assert.equal(lockedRes.statusCode, 429);
+
+  // Admin Console API: bootstrap Owner, login, RBAC for Support & Developer, and PIN recovery action
+  const st0 = await app.inject({ method: 'GET', url: '/api/admin/status' });
+  assert.equal(st0.statusCode, 200);
+  assert.equal(st0.json().initialized, false);
+
+  const badBoot = await app.inject({
+    method: 'POST', url: '/api/admin/bootstrap', headers: { 'content-type': 'application/json' },
+    payload: { name: 'Owner', email: 'owner@liftlink.local', password: 'password123', setup_key: 'wrong-token' },
+  });
+  assert.equal(badBoot.statusCode, 401);
+
+  const goodBoot = await app.inject({
+    method: 'POST', url: '/api/admin/bootstrap', headers: { 'content-type': 'application/json' },
+    payload: { name: 'Owner', email: 'owner@liftlink.local', password: 'password123', setup_key: TOKEN },
+  });
+  assert.equal(goodBoot.statusCode, 201);
+  const ownerToken = goodBoot.json().token as string;
+  assert.equal(goodBoot.json().admin.role, 'owner');
+
+  const secondBoot = await app.inject({
+    method: 'POST', url: '/api/admin/bootstrap', headers: { 'content-type': 'application/json' },
+    payload: { name: 'Owner2', email: 'owner2@liftlink.local', password: 'password123', setup_key: TOKEN },
+  });
+  assert.equal(secondBoot.statusCode, 409);
+
+  const supportCreate = await app.inject({
+    method: 'POST', url: '/api/admin/team',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${ownerToken}` },
+    payload: { name: 'Sara Support', email: 'support@liftlink.local', role: 'support', password: 'password123' },
+  });
+  assert.equal(supportCreate.statusCode, 201);
+
+  const supportLogin = await app.inject({
+    method: 'POST', url: '/api/admin/login', headers: { 'content-type': 'application/json' },
+    payload: { email: 'support@liftlink.local', password: 'password123' },
+  });
+  assert.equal(supportLogin.statusCode, 200);
+  const supportToken = supportLogin.json().token as string;
+
+  // Support cannot access Team or System Telemetry, but CAN unlock PIN cooldowns and view Audit logs
+  const forbiddenTeam = await app.inject({
+    method: 'GET', url: '/api/admin/team', headers: { authorization: `Bearer ${supportToken}` },
+  });
+  assert.equal(forbiddenTeam.statusCode, 403);
+
+  const forbiddenSys = await app.inject({
+    method: 'GET', url: '/api/admin/system', headers: { authorization: `Bearer ${supportToken}` },
+  });
+  assert.equal(forbiddenSys.statusCode, 403);
+
+  const unlockPin = await app.inject({
+    method: 'POST', url: `/api/admin/users/${USER_ID}/support`,
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${supportToken}` },
+    payload: { action: 'unlock_pin', note: 'Verified user on Telegram' },
+  });
+  assert.equal(unlockPin.statusCode, 200);
+
+  const auditRes = await app.inject({
+    method: 'GET', url: '/api/admin/audit', headers: { authorization: `Bearer ${supportToken}` },
+  });
+  assert.equal(auditRes.statusCode, 200);
 });
 
 import { computeWeekStreaks, MUSCLE_GROUPS, resolveMuscles, summarizeMuscles } from './analytics.ts';
@@ -1258,4 +1350,32 @@ test('summarizeSessionMuscles highlights primary (1x) and secondary (0.5x) muscl
   assert.equal(stats.find((m) => m.id === 'triceps')!.sets, 1.5);
   assert.equal(stats.find((m) => m.id === 'shoulders')!.sets, 1.5);
   assert.equal(stats.find((m) => m.id === 'quads')!.sets, 0);
+});
+
+import {
+  deriveSigningSecret, hashPassword, hasPermission, signAdminToken, verifyAdminToken, verifyPassword, verifySetupSecret,
+} from './admin.ts';
+
+test('admin security: password hashing, signed tokens, setup key check and role RBAC matrix', () => {
+  const hash = hashPassword('Str0ngPass!');
+  assert.equal(verifyPassword('Str0ngPass!', hash), true);
+  assert.equal(verifyPassword('WrongPass!', hash), false);
+  assert.equal(verifyPassword('Str0ngPass!', 'invalid'), false);
+
+  const secret = deriveSigningSecret('', 'bot-token', 'postgres://localhost/db');
+  const token = signAdminToken({ sub: '111', email: 'dev@liftlink.local', role: 'developer' }, secret, 600);
+  const ok = verifyAdminToken(token, secret, Math.floor(Date.now() / 1000));
+  assert.equal(ok?.role, 'developer');
+  assert.equal(verifyAdminToken(token + 'x', secret), null);
+  assert.equal(verifyAdminToken(token, secret, Math.floor(Date.now() / 1000) + 700), null);
+
+  assert.equal(verifySetupSecret('secret-123', 'secret-123'), true);
+  assert.equal(verifySetupSecret('secret-124', 'secret-123'), false);
+
+  assert.equal(hasPermission('owner', 'manage_team'), true);
+  assert.equal(hasPermission('sysadmin', 'suspend_users'), true);
+  assert.equal(hasPermission('support', 'support_actions'), true);
+  assert.equal(hasPermission('support', 'view_telemetry'), false);
+  assert.equal(hasPermission('developer', 'view_telemetry'), true);
+  assert.equal(hasPermission('developer', 'suspend_users'), false);
 });

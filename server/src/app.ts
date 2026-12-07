@@ -11,6 +11,8 @@ import { mimeFor, safeJoin } from './static.ts';
 import { activeLink, assertCanView, HttpError, type Scope } from './access.ts';
 import { registerLibraryRoutes } from './routes-library.ts';
 import { registerPeopleRoutes } from './routes-people.ts';
+import { registerAdminRoutes } from './routes-admin.ts';
+import { recordTelemetry } from './admin.ts';
 import { canStopBeingTrainer, cleanGymName, cleanLocation, ProfileError } from './profile.ts';
 import { decodeJpeg, MAX_IMAGE_BYTES, MAX_PHOTOS_PER_USER, MAX_THUMB_BYTES } from './photos.ts';
 import { bestOf, detectPrs, progressByWorkout, workoutVolume, type ExerciseKind, type LoggedSet } from './training.ts';
@@ -30,12 +32,13 @@ interface User {
   location: string | null;
   onboarded_at: string | null;
   discoverable: boolean;
+  suspended?: boolean;
   has_photo: boolean;
   photo_updated_at: string | null;
   has_pin: boolean;
 }
 
-const USER_COLUMNS = 'id, telegram_id, first_name, username, language, unit, week_start, is_trainer, gym_name, location, onboarded_at, discoverable, (photo IS NOT NULL) AS has_photo, photo_updated_at, (pin_hash IS NOT NULL) AS has_pin';
+const USER_COLUMNS = 'id, telegram_id, first_name, username, language, unit, week_start, is_trainer, gym_name, location, onboarded_at, discoverable, suspended, (photo IS NOT NULL) AS has_photo, photo_updated_at, (pin_hash IS NOT NULL) AS has_pin';
 
 /** Runs a profile check and turns its error into a 400 the app can show. */
 function checked<T>(fn: () => T): T {
@@ -307,9 +310,16 @@ export function buildApp(): FastifyInstance {
 
   app.get('/api/health', async () => ({ ok: true }));
 
-  // Every other /api route requires a valid Telegram identity.
+  // Capture lightweight API latency/status telemetry for the Developer System Health view.
+  app.addHook('onResponse', async (req, reply) => {
+    if (req.url.startsWith('/api/')) {
+      recordTelemetry(req.method, req.url, reply.statusCode, reply.elapsedTime);
+    }
+  });
+
+  // Every user /api route requires a valid Telegram identity (admin routes use Bearer token auth).
   app.addHook('preHandler', async (req) => {
-    if (!req.url.startsWith('/api/') || req.url === '/api/health') return;
+    if (!req.url.startsWith('/api/') || req.url === '/api/health' || req.url.startsWith('/api/admin/') || req.url === '/api/admin') return;
 
     let tg: { id: number; first_name: string; username?: string; language_code?: string };
     const devUser = req.headers['x-dev-user'];
@@ -338,6 +348,7 @@ export function buildApp(): FastifyInstance {
       [tg.id, tg.first_name, tg.username ?? null, tg.language_code ?? 'en'],
     );
     req.user = rows[0];
+    if (req.user.suspended) throw new HttpError(403, 'This account has been suspended. Contact support.');
   });
 
   // ----- profile -----
@@ -930,6 +941,7 @@ export function buildApp(): FastifyInstance {
 
   registerLibraryRoutes(app);
   registerPeopleRoutes(app);
+  registerAdminRoutes(app);
 
   // ----- built web app (single origin, so one tunnel is enough) -----
 
@@ -937,6 +949,14 @@ export function buildApp(): FastifyInstance {
     if (req.method !== 'GET' || req.url.startsWith('/api/')) return reply.code(404).send({ error: 'Not found' });
 
     const pathname = req.url.split('?')[0];
+    if (pathname === '/admin' || pathname.startsWith('/admin/')) {
+      try {
+        const body = await readFile(join(config.webDir, 'admin.html'));
+        return reply.header('content-type', 'text/html; charset=utf-8').header('cache-control', 'no-cache').send(body);
+      } catch {
+        return reply.code(404).type('text/plain').send('Admin portal not built yet. Run "npm run build" and restart.');
+      }
+    }
     const file = safeJoin(config.webDir, pathname);
     if (!file) return reply.code(400).send({ error: 'Bad path' });
 
