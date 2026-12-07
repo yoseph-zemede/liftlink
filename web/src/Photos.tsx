@@ -66,25 +66,48 @@ function Viewer({ base, photo, onClose, onDelete }: { base: string; photo: Photo
 function CameraSheet({ onCapture, onFallback, onClose }: { onCapture: (b: Blob) => void; onFallback: () => void; onClose: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const [facing, setFacing] = useState<'environment' | 'user'>('environment');
   const [ready, setReady] = useState(false);
   const [err, setErr] = useState('');
 
   useEffect(() => {
     let cancelled = false;
-    navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false })
-      .then((stream) => {
-        if (cancelled) { stream.getTracks().forEach((t) => t.stop()); return; }
-        streamRef.current = stream;
-        if (videoRef.current) videoRef.current.srcObject = stream;
-        setReady(true);
-      })
-      .catch(() => { if (!cancelled) setErr('Could not access the camera. Allow camera access or choose a photo from your device.'); });
-    return () => {
-      cancelled = true;
+    setReady(false);
+    setErr('');
+    const stop = () => {
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     };
-  }, []);
+    stop();
+
+    async function start() {
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: facing } }, audio: false });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      }
+      if (cancelled) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      streamRef.current = stream;
+      const v = videoRef.current;
+      if (v) {
+        v.srcObject = stream;
+        await v.play().catch(() => undefined);
+      }
+      setReady(true);
+    }
+
+    start().catch(() => {
+      if (!cancelled) setErr('Could not access the camera. Allow camera access or choose a photo from your gallery.');
+    });
+    return () => {
+      cancelled = true;
+      stop();
+    };
+  }, [facing]);
 
   function snap() {
     const v = videoRef.current;
@@ -105,6 +128,11 @@ function CameraSheet({ onCapture, onFallback, onClose }: { onCapture: (b: Blob) 
     <div className="sheet" role="dialog" aria-label="Take progress photo">
       <div className="row">
         <strong className="grow-text">Take a photo</strong>
+        {!err && (
+          <button className="ghost" onClick={() => setFacing((f) => (f === 'environment' ? 'user' : 'environment'))}>
+            Flip
+          </button>
+        )}
         <button className="ghost" onClick={onClose}>Cancel</button>
       </div>
       {err ? (
@@ -150,8 +178,7 @@ export function PhotosPanel({ base, who }: { base: string; who?: string }) {
   }
 
   function openCamera() {
-    const mobile = window.matchMedia?.('(pointer: coarse)').matches;
-    if (!mobile && typeof navigator.mediaDevices?.getUserMedia === 'function') {
+    if (typeof navigator.mediaDevices?.getUserMedia === 'function') {
       setCameraOpen(true);
     } else {
       cameraInput.current?.click();
