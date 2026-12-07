@@ -253,4 +253,9 @@ UPDATE users u
 SET photo = cp.photo, photo_updated_at = COALESCE(cp.photo_updated_at, now())
 FROM coach_profiles cp
 WHERE cp.user_id = u.id AND u.photo IS NULL AND cp.photo IS NOT NULL;
+
+-- Optional 4-digit app lock PIN (salted scrypt hash + lockout state).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_hash text;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_failed_attempts integer NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_locked_until timestamptz;
 `;

@@ -16,7 +16,7 @@ import { decodeJpeg, MAX_IMAGE_BYTES, MAX_PHOTOS_PER_USER, MAX_THUMB_BYTES } fro
 import { bestOf, detectPrs, progressByWorkout, workoutVolume } from "./training.js";
 import { computeWeekStreaks, RANGE_DAYS, summarizeMuscles } from "./analytics.js";
 import { categoryFor, parseYouTubeId } from "./exercise-import.js";
-const USER_COLUMNS = 'id, telegram_id, first_name, username, language, unit, week_start, is_trainer, gym_name, location, onboarded_at, discoverable, (photo IS NOT NULL) AS has_photo, photo_updated_at';
+const USER_COLUMNS = 'id, telegram_id, first_name, username, language, unit, week_start, is_trainer, gym_name, location, onboarded_at, discoverable, (photo IS NOT NULL) AS has_photo, photo_updated_at, (pin_hash IS NOT NULL) AS has_pin';
 /** Runs a profile check and turns its error into a 400 the app can show. */
 function checked(fn) {
     try {
@@ -326,7 +326,8 @@ export function buildApp() {
            )`, [uid]);
             const { rows } = await c.query(`UPDATE users
          SET unit = 'kg', week_start = 1, is_trainer = false, gym_name = NULL, location = NULL,
-             onboarded_at = NULL, discoverable = true, photo = NULL, photo_updated_at = NULL
+             onboarded_at = NULL, discoverable = true, photo = NULL, photo_updated_at = NULL,
+             pin_hash = NULL, pin_failed_attempts = 0, pin_locked_until = NULL
          WHERE id = $1 RETURNING ${USER_COLUMNS}`, [uid]);
             return rows[0];
         });

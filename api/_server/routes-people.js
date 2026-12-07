@@ -7,6 +7,7 @@ import { activeLink, assertCanView, HttpError } from "./access.js";
 import { ageFrom, cleanMemberProfile, FitnessError, goalGuidance } from "./fitness.js";
 import { cleanCoachProfile, cleanReview, CoachError, inviteDecision, profileCompleteness, reviewEligibility, summarizeRatings, } from "./coach.js";
 import { decodeJpeg, MAX_THUMB_BYTES } from "./photos.js";
+import { hashPin, PIN_RE, verifyPin } from "./pin.js";
 const uuid = z.string().uuid();
 const likeEscape = (s) => s.replace(/[\\%_]/g, '\\$&');
 /** Runs a validation and turns its error into a 400 the app can show next to the form. */
@@ -189,6 +190,47 @@ export function registerPeopleRoutes(app) {
     app.put('/api/me/photo', { bodyLimit: 400 * 1024 }, async (req) => saveUserPhoto(req.user.id, req.body));
     app.delete('/api/me/photo', async (req, reply) => { await deleteUserPhoto(req.user.id); return reply.code(204).send(); });
     app.get('/api/users/:id/photo', async (req, reply) => serveUserPhoto(req.params, reply));
+    // Optional 4-digit app lock PIN (set, change, verify, remove) with brute-force cooldown.
+    const pinSchema = z.string().regex(PIN_RE, 'PIN must be 4 digits.');
+    async function assertCurrentPin(uid, currentPin) {
+        const row = (await pool.query(`SELECT pin_hash, pin_failed_attempts, pin_locked_until FROM users WHERE id = $1`, [uid])).rows[0];
+        if (!row?.pin_hash)
+            return { hadPin: false };
+        if (row.pin_locked_until && new Date(row.pin_locked_until).getTime() > Date.now()) {
+            throw new HttpError(429, 'Too many wrong attempts. Wait a minute and try again.');
+        }
+        if (!currentPin || !verifyPin(currentPin, row.pin_hash)) {
+            const nextAttempts = (row.pin_failed_attempts ?? 0) + 1;
+            const locked = nextAttempts >= 5;
+            await pool.query(`UPDATE users SET pin_failed_attempts = $2,
+                          pin_locked_until = CASE WHEN $3 THEN now() + interval '1 minute' ELSE NULL END
+         WHERE id = $1`, [uid, locked ? 0 : nextAttempts, locked]);
+            if (locked)
+                throw new HttpError(429, 'Too many wrong attempts. Wait a minute and try again.');
+            throw new HttpError(401, 'Incorrect PIN. Try again.');
+        }
+        await pool.query(`UPDATE users SET pin_failed_attempts = 0, pin_locked_until = NULL WHERE id = $1`, [uid]);
+        return { hadPin: true };
+    }
+    app.put('/api/me/pin', async (req) => {
+        const b = z.object({ pin: pinSchema, current_pin: z.string().optional() }).parse(req.body);
+        const { hadPin } = await assertCurrentPin(req.user.id, b.current_pin);
+        if (hadPin && !b.current_pin)
+            throw new HttpError(401, 'Enter your current PIN.');
+        await pool.query(`UPDATE users SET pin_hash = $2, pin_failed_attempts = 0, pin_locked_until = NULL WHERE id = $1`, [req.user.id, hashPin(b.pin)]);
+        return { ok: true, has_pin: true };
+    });
+    app.post('/api/me/pin/verify', async (req) => {
+        const { pin } = z.object({ pin: pinSchema }).parse(req.body);
+        await assertCurrentPin(req.user.id, pin);
+        return { ok: true };
+    });
+    app.post('/api/me/pin/remove', async (req) => {
+        const { current_pin } = z.object({ current_pin: pinSchema }).parse(req.body);
+        await assertCurrentPin(req.user.id, current_pin);
+        await pool.query(`UPDATE users SET pin_hash = NULL, pin_failed_attempts = 0, pin_locked_until = NULL WHERE id = $1`, [req.user.id]);
+        return { ok: true, has_pin: false };
+    });
     app.get('/api/coach/profile', async (req) => { requireTrainer(req); return ownCoachProfile(req.user.id); });
     app.put('/api/coach/profile', async (req) => {
         requireTrainer(req);

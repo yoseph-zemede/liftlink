@@ -714,6 +714,7 @@ test('API routes: DELETE with content-type application/json and empty body works
   const photos = new Set([PHOTO_ID]);
   const workouts = new Set([WORKOUT_ID]);
   const userPhotos = new Map<string, Buffer>();
+  const pinState = new Map<string, { pin_hash: string | null; pin_failed_attempts: number; pin_locked_until: Date | null }>();
 
   const origQuery = pool.query.bind(pool);
   const origConnect = pool.connect.bind(pool);
@@ -730,6 +731,7 @@ test('API routes: DELETE with content-type application/json and empty body works
           unit: 'kg', week_start: 1, is_trainer: tgId !== 43, gym_name: 'Iron', location: 'City',
           onboarded_at: '2026-12-01T00:00:00Z', discoverable: true,
           has_photo: userPhotos.has(uid), photo_updated_at: userPhotos.has(uid) ? '2026-12-07T10:00:00Z' : null,
+          has_pin: Boolean(pinState.get(uid)?.pin_hash),
         }],
       };
     }
@@ -832,6 +834,34 @@ test('API routes: DELETE with content-type application/json and empty body works
           source: null,
         }],
       };
+    }
+    if (sql.includes('SELECT pin_hash, pin_failed_attempts, pin_locked_until FROM users')) {
+      const s = pinState.get(String(params[0]));
+      return { rows: s ? [s] : [{ pin_hash: null, pin_failed_attempts: 0, pin_locked_until: null }] };
+    }
+    if (sql.includes('UPDATE users SET pin_failed_attempts = $2')) {
+      const uid = String(params[0]);
+      const cur = pinState.get(uid) ?? { pin_hash: null, pin_failed_attempts: 0, pin_locked_until: null };
+      pinState.set(uid, {
+        pin_hash: cur.pin_hash,
+        pin_failed_attempts: Number(params[1]),
+        pin_locked_until: params[2] ? new Date(Date.now() + 60_000) : null,
+      });
+      return { rows: [], rowCount: 1 };
+    }
+    if (sql.startsWith('UPDATE users SET pin_failed_attempts = 0, pin_locked_until = NULL')) {
+      const uid = String(params[0]);
+      const cur = pinState.get(uid) ?? { pin_hash: null, pin_failed_attempts: 0, pin_locked_until: null };
+      pinState.set(uid, { pin_hash: cur.pin_hash, pin_failed_attempts: 0, pin_locked_until: null });
+      return { rows: [], rowCount: 1 };
+    }
+    if (sql.startsWith('UPDATE users SET pin_hash = $2')) {
+      pinState.set(String(params[0]), { pin_hash: String(params[1]), pin_failed_attempts: 0, pin_locked_until: null });
+      return { rows: [], rowCount: 1 };
+    }
+    if (sql.startsWith('UPDATE users SET pin_hash = NULL')) {
+      pinState.set(String(params[0]), { pin_hash: null, pin_failed_attempts: 0, pin_locked_until: null });
+      return { rows: [], rowCount: 1 };
     }
     return { rows: [], rowCount: 0 };
   };
@@ -996,6 +1026,54 @@ test('API routes: DELETE with content-type application/json and empty body works
   assert.equal(getEx.statusCode, 200);
   assert.equal(getEx.json().media_kind, 'youtube');
   assert.equal(getEx.json().media_url, 'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0&playsinline=1');
+
+  // Optional 4-digit app lock PIN: set, verify, change, remove, and cooldown on wrong guesses.
+  const badPin = await app.inject({ method: 'PUT', url: '/api/me/pin', headers: memberHeaders, payload: { pin: '12ab' } });
+  assert.equal(badPin.statusCode, 400);
+
+  const setPin = await app.inject({ method: 'PUT', url: '/api/me/pin', headers: memberHeaders, payload: { pin: '1234' } });
+  assert.equal(setPin.statusCode, 200);
+  assert.deepEqual(setPin.json(), { ok: true, has_pin: true });
+
+  const meWithPin = await app.inject({ method: 'GET', url: '/api/me', headers: memberHeaders });
+  assert.equal(meWithPin.statusCode, 200);
+  assert.equal(meWithPin.json().user.has_pin, true);
+
+  const verifyOk = await app.inject({ method: 'POST', url: '/api/me/pin/verify', headers: memberHeaders, payload: { pin: '1234' } });
+  assert.equal(verifyOk.statusCode, 200);
+
+  const verifyWrong = await app.inject({ method: 'POST', url: '/api/me/pin/verify', headers: memberHeaders, payload: { pin: '0000' } });
+  assert.equal(verifyWrong.statusCode, 401);
+
+  const changeWrongCurrent = await app.inject({
+    method: 'PUT', url: '/api/me/pin', headers: memberHeaders, payload: { current_pin: '0000', pin: '4321' },
+  });
+  assert.equal(changeWrongCurrent.statusCode, 401);
+
+  const changeOk = await app.inject({
+    method: 'PUT', url: '/api/me/pin', headers: memberHeaders, payload: { current_pin: '1234', pin: '4321' },
+  });
+  assert.equal(changeOk.statusCode, 200);
+
+  const removeWrong = await app.inject({
+    method: 'POST', url: '/api/me/pin/remove', headers: memberHeaders, payload: { current_pin: '1234' },
+  });
+  assert.equal(removeWrong.statusCode, 401);
+
+  const removeOk = await app.inject({
+    method: 'POST', url: '/api/me/pin/remove', headers: memberHeaders, payload: { current_pin: '4321' },
+  });
+  assert.equal(removeOk.statusCode, 200);
+  assert.deepEqual(removeOk.json(), { ok: true, has_pin: false });
+
+  // Verify brute-force lockout after 5 wrong PIN guesses on trainer account.
+  await app.inject({ method: 'PUT', url: '/api/me/pin', headers, payload: { pin: '7788' } });
+  for (let i = 0; i < 4; i++) {
+    const r = await app.inject({ method: 'POST', url: '/api/me/pin/verify', headers, payload: { pin: '0000' } });
+    assert.equal(r.statusCode, 401);
+  }
+  const lockedRes = await app.inject({ method: 'POST', url: '/api/me/pin/verify', headers, payload: { pin: '0000' } });
+  assert.equal(lockedRes.statusCode, 429);
 });
 
 import { computeWeekStreaks, MUSCLE_GROUPS, resolveMuscles, summarizeMuscles } from './analytics.ts';
@@ -1100,4 +1178,17 @@ test('YouTube URL parser accepts watch, short, shorts and embed URLs and rejects
   assert.equal(mediaUrl(undefined, 'https://youtu.be/dQw4w9WgXcQ'), 'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0&playsinline=1');
   assert.equal(parseYouTubeId('https://vimeo.com/123456'), null);
   assert.equal(parseYouTubeId('not a url'), null);
+});
+
+import { hashPin, verifyPin } from './pin.ts';
+
+test('scrypt PIN hashing verifies matching 4-digit PINs and rejects mismatches or malformed hashes', () => {
+  const h1 = hashPin('2468');
+  const h2 = hashPin('2468');
+  assert.notEqual(h1, h2);
+  assert.equal(verifyPin('2468', h1), true);
+  assert.equal(verifyPin('2468', h2), true);
+  assert.equal(verifyPin('1357', h1), false);
+  assert.equal(verifyPin('246', h1), false);
+  assert.equal(verifyPin('2468', 'malformed'), false);
 });

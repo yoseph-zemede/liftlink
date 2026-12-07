@@ -13,6 +13,7 @@ export interface User {
   discoverable: boolean;
   has_photo?: boolean;
   photo_updated_at?: string | null;
+  has_pin?: boolean;
 }
 
 export interface Me {

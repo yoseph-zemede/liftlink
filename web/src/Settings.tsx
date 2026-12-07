@@ -12,6 +12,7 @@ import { AppearanceSettings } from './AppearanceSettings';
 import { resetAppearance } from './appearance';
 import { placeLine } from './home';
 import { toJpegBase64, UserAvatar } from './Photos';
+import { PinSheet, type PinMode } from './PinLock';
 import { PageHead } from './ui';
 import type { Me, User } from './types';
 
@@ -26,7 +27,7 @@ const SETTINGS_TABS: [SettingsTab, string][] = [
 const REST_PRESETS = [60, 90, 120, 180];
 const REST_PAUSE_PRESETS = [15, 20, 30];
 
-export function Settings({ me, onUser, onRefresh, onReset }: { me: Me; onUser: (u: User) => void; onRefresh: () => void; onReset: (u: User) => void }) {
+export function Settings({ me, onUser, onRefresh, onReset, onLock }: { me: Me; onUser: (u: User) => void; onRefresh: () => void; onReset: (u: User) => void; onLock: () => void }) {
   const user = me.user;
   const unit = user.unit;
   const weekStart: 0 | 1 = user.week_start === 0 ? 0 : 1;
@@ -44,6 +45,7 @@ export function Settings({ me, onUser, onRefresh, onReset }: { me: Me; onUser: (
   const [err, setErr] = useState('');
   const [saved, setSaved] = useState('');
   const [busy, setBusy] = useState(false);
+  const [pinMode, setPinMode] = useState<PinMode | null>(null);
   const photoInput = useRef<HTMLInputElement>(null);
 
   const flash = (text: string) => { setSaved(text); setTimeout(() => setSaved(''), 2000); };
@@ -308,6 +310,29 @@ export function Settings({ me, onUser, onRefresh, onReset }: { me: Me; onUser: (
         <>
           <MemberProfileCard unit={unit} onSaved={onRefresh} />
 
+          <p className="section-label">App lock</p>
+          <div className="settings-group">
+            <div className="setting-row col">
+              <div className="setting-meta">
+                <strong>{user.has_pin ? 'PIN lock is on' : 'Protect with a PIN'}</strong>
+                <span className="muted">
+                  {user.has_pin
+                    ? 'A 4-digit PIN is required when opening LiftLink.'
+                    : 'Set a 4-digit PIN to lock your workouts, measurements and photos.'}
+                </span>
+              </div>
+              {user.has_pin ? (
+                <div className="row" style={{ marginTop: 8 }}>
+                  <button className="secondary fit grow-btn" onClick={() => setPinMode('change')}>Change PIN</button>
+                  <button className="ghost fit" onClick={onLock}>Lock now</button>
+                  <button className="ghost danger fit" onClick={() => setPinMode('remove')}>Remove</button>
+                </div>
+              ) : (
+                <button className="secondary" onClick={() => setPinMode('set')}>Set PIN</button>
+              )}
+            </div>
+          </div>
+
           <p className="section-label">Account</p>
           <div className="card">
             <h3>Reset everything</h3>
@@ -365,6 +390,21 @@ export function Settings({ me, onUser, onRefresh, onReset }: { me: Me; onUser: (
       )}
 
       {section === 'appearance' && <AppearanceSettings />}
+      {pinMode && (
+        <PinSheet
+          mode={pinMode}
+          onClose={() => setPinMode(null)}
+          onDone={(hasPin, message) => {
+            setPinMode(null);
+            try {
+              if (hasPin) sessionStorage.setItem('ll.unlocked', user.id);
+              else sessionStorage.removeItem('ll.unlocked');
+            } catch { /* ignore */ }
+            onUser({ ...user, has_pin: hasPin });
+            flash(message);
+          }}
+        />
+      )}
     </section>
   );
 }

@@ -276,6 +276,20 @@ input.title:focus { background: var(--surface); box-shadow: 0 0 0 4px var(--acce
 .seg-compact { flex: none; margin: 0; min-width: 112px; }
 .seg-compact button { min-height: 34px; padding: 0 10px; font-size: 13.5px; }
 
+/* ---- PIN lock & keypad ---- */
+.pin-screen { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; padding-bottom: 40px; }
+.pin-head { display: flex; flex-direction: column; align-items: center; }
+.pin-sheet-body { display: flex; flex-direction: column; align-items: center; justify-content: center; padding-top: 28px; }
+.pin-box { width: 100%; max-width: 300px; text-align: center; }
+.pin-box h2 { margin: 0 0 6px; }
+.pin-dots { display: flex; justify-content: center; gap: 16px; margin: 24px 0 20px; }
+.pin-dot { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line-strong); transition: background-color .12s ease, border-color .12s ease, transform .12s ease; }
+.pin-dot.on { background: var(--accent); border-color: var(--accent); transform: scale(1.1); }
+.pin-pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 16px; }
+.pin-key { height: 64px; min-height: 64px; border-radius: 50%; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); font: 600 24px var(--font); color: var(--text); }
+.pin-key:active:not(:disabled) { background: var(--accent-soft); color: var(--accent-text); transform: scale(.94); }
+.pin-fn { background: transparent; box-shadow: none; font-size: 15px; font-weight: 500; color: var(--muted); }
+
 /* ---- exercise library ---- */
 .media { margin: 14px 0; border-radius: var(--r-card); overflow: hidden; background: var(--surface-2); display: grid; place-items: center; }
 .media video { display: block; width: 100%; max-height: 360px; object-fit: contain; background: #000; }

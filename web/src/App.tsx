@@ -7,10 +7,19 @@ import { Clients } from './Clients';
 import { Settings } from './Settings';
 import { Onboarding } from './Onboarding';
 import { InvitationInbox } from './Invitations';
+import { PinLock } from './PinLock';
 import { Boundary, Icon, PageHead, type IconName } from './ui';
 import type { Me, User } from './types';
 
 type Tab = 'train' | 'plan' | 'progress' | 'clients' | 'settings';
+const UNLOCK_KEY = 'll.unlocked';
+const readUnlocked = () => { try { return sessionStorage.getItem(UNLOCK_KEY); } catch { return null; } };
+const writeUnlocked = (uid: string | null) => {
+  try {
+    if (uid) sessionStorage.setItem(UNLOCK_KEY, uid);
+    else sessionStorage.removeItem(UNLOCK_KEY);
+  } catch { /* ignore */ }
+};
 
 function Diagnostics({ err }: { err: string }) {
   const [health, setHealth] = useState('checking…');
@@ -39,6 +48,7 @@ export function App() {
   const [err, setErr] = useState('');
   const [tab, setTab] = useState<Tab>('train');
   const [banner, setBanner] = useState('');
+  const [unlocked, setUnlocked] = useState<string | null>(readUnlocked);
   const handledInvite = useRef(false);
   const startParam = tg?.initDataUnsafe.start_param ?? null;
 
@@ -61,12 +71,18 @@ export function App() {
   if (!me.user.onboarded_at) {
     return <Onboarding name={me.user.first_name} onDone={(user) => setMe({ ...me, user })} />;
   }
+  if (me.user.has_pin && unlocked !== me.user.id) {
+    return <PinLock user={me.user} onUnlock={() => { writeUnlocked(me.user.id); setUnlocked(me.user.id); }} />;
+  }
 
   const setUser = (user: User) => {
     setMe({ ...me, user });
     if (!user.is_trainer && tab === 'clients') setTab('settings');
   };
+  const lockNow = () => { writeUnlocked(null); setUnlocked(null); };
   const resetAll = (user: User) => {
+    writeUnlocked(null);
+    setUnlocked(null);
     setBanner('');
     setTab('train');
     setMe({ user, clients: 0, trainers: 0, invitations: 0, has_profile: false, startParam: null });
@@ -104,7 +120,7 @@ export function App() {
         {tab === 'plan' && <Plan />}
         {tab === 'progress' && <Progress unit={me.user.unit} />}
         {tab === 'clients' && me.user.is_trainer && <Clients />}
-        {tab === 'settings' && <Settings me={me} onUser={setUser} onRefresh={() => void refresh()} onReset={resetAll} />}
+        {tab === 'settings' && <Settings me={me} onUser={setUser} onRefresh={() => void refresh()} onReset={resetAll} onLock={lockNow} />}
         </Boundary>
       </main>
       <nav aria-label="Main">
