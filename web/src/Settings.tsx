@@ -3,8 +3,9 @@ import { api } from './api';
 import { STANDARD_PLATES, type Unit } from './plates';
 import {
   clearLocalData, loadDiagramPref, loadPlates, loadTrainingPrefs, saveDiagramPref, savePlates, saveTrainingPrefs,
-  type DiagramPref, type PlateSetup, type SpeedUnit, type TrainingPrefs, type WeightDecimals,
+  type DiagramPref, type PlateSetup, type SessionMode, type SpeedUnit, type TrainingPrefs, type WeightDecimals,
 } from './store';
+import { SESSION_SCENARIOS } from './workoutFlow';
 import { Trainers } from './Trainers';
 import { MemberProfileCard } from './MemberProfile';
 import { CoachProfileCard } from './CoachProfile';
@@ -270,6 +271,29 @@ export function Settings({ me, onUser, onRefresh, onReset, onLock }: { me: Me; o
                 ))}
               </div>
             </div>
+          </div>
+
+          <p className="section-label">Active session display</p>
+          <div className="settings-group" role="radiogroup" aria-label="Active session display">
+            {SESSION_SCENARIOS.map((sc) => {
+              const selected = prefs.sessionMode === sc.id;
+              return (
+                <button
+                  key={sc.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  className={`setting-row scenario-opt${selected ? ' on' : ''}`}
+                  onClick={() => updatePrefs({ sessionMode: sc.id as SessionMode })}
+                >
+                  <div className="setting-meta">
+                    <strong>{sc.label}</strong>
+                    <span className="muted">{sc.description}</span>
+                  </div>
+                  <span className="scenario-radio" aria-hidden="true" />
+                </button>
+              );
+            })}
           </div>
 
           <p className="section-label">Body diagram & equipment</p>

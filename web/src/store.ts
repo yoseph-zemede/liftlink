@@ -69,10 +69,12 @@ export function loadPlates(unit: Unit): PlateSetup {
 export const savePlates = (unit: Unit, setup: PlateSetup) => write(`ll.plates.${unit}`, setup);
 
 import { type DiagramPref } from './home';
+import { SESSION_SCENARIOS, type SessionMode } from './workoutFlow';
 
 const DIAGRAM = 'll.diagram';
 const TRAINING = 'll.training';
 export type { DiagramPref, DiagramVariant } from './home';
+export type { SessionMode } from './workoutFlow';
 export type SpeedUnit = 'km/h' | 'mph';
 export type WeightDecimals = 0 | 1 | 2;
 
@@ -81,6 +83,7 @@ export interface TrainingPrefs {
   weightDecimals: WeightDecimals;
   restSeconds: number;
   restPauseSeconds: number;
+  sessionMode: SessionMode;
 }
 
 export const DEFAULT_TRAINING_PREFS: TrainingPrefs = {
@@ -88,7 +91,10 @@ export const DEFAULT_TRAINING_PREFS: TrainingPrefs = {
   weightDecimals: 2,
   restSeconds: 90,
   restPauseSeconds: 20,
+  sessionMode: 'auto_advance',
 };
+
+const VALID_MODES = new Set<SessionMode>(SESSION_SCENARIOS.map((s) => s.id));
 
 export function loadTrainingPrefs(): TrainingPrefs {
   const saved = read<Partial<TrainingPrefs> | null>(TRAINING, null);
@@ -100,7 +106,10 @@ export function loadTrainingPrefs(): TrainingPrefs {
   const restPauseSeconds = typeof saved?.restPauseSeconds === 'number' && Number.isFinite(saved.restPauseSeconds) && saved.restPauseSeconds >= 5 && saved.restPauseSeconds <= 180
     ? Math.round(saved.restPauseSeconds)
     : DEFAULT_TRAINING_PREFS.restPauseSeconds;
-  return { speedUnit, weightDecimals, restSeconds, restPauseSeconds };
+  const sessionMode: SessionMode = saved?.sessionMode && VALID_MODES.has(saved.sessionMode)
+    ? saved.sessionMode
+    : DEFAULT_TRAINING_PREFS.sessionMode;
+  return { speedUnit, weightDecimals, restSeconds, restPauseSeconds, sessionMode };
 }
 
 export const saveTrainingPrefs = (prefs: TrainingPrefs) => write(TRAINING, prefs);

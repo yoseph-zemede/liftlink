@@ -290,6 +290,45 @@ input.title:focus { background: var(--surface); box-shadow: 0 0 0 4px var(--acce
 .pin-key:active:not(:disabled) { background: var(--accent-soft); color: var(--accent-text); transform: scale(.94); }
 .pin-fn { background: transparent; box-shadow: none; font-size: 15px; font-weight: 500; color: var(--muted); }
 
+/* ---- exercise top bar & active focused workout ---- */
+.library-top { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.library-top input[type='search'] { flex: 1; min-width: 0; margin-bottom: 0; }
+.plus-btn { flex: none; width: 50px; height: 50px; min-height: 50px; padding: 0; border-radius: var(--r-ctl); background: var(--accent); color: var(--on-accent); font: 500 28px/1 var(--font); display: grid; place-items: center; }
+.plus-btn:active { background: var(--accent-press); transform: scale(.96); }
+
+.scenario-opt { width: 100%; text-align: left; border-radius: 0; font-weight: 400; }
+.scenario-opt.on { background: var(--accent-soft); }
+.scenario-radio { flex: none; width: 22px; height: 22px; border-radius: 50%; box-shadow: inset 0 0 0 2px var(--line-strong); position: relative; transition: background-color .15s ease, box-shadow .15s ease; }
+.scenario-opt.on .scenario-radio { background: var(--accent); box-shadow: none; }
+.scenario-opt.on .scenario-radio::after { content: ''; position: absolute; left: 50%; top: 47%; width: 5px; height: 9px; border: solid var(--on-accent); border-width: 0 2.2px 2.2px 0; transform: translate(-50%, -55%) rotate(45deg); }
+
+.active-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: 6px 0 12px; }
+.ex-stepper { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: 6px 0 8px; }
+.ex-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+.ex-pill { min-height: 30px; min-width: 34px; padding: 0 9px; border-radius: var(--pill); background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); font: 600 13px var(--font); color: var(--muted); }
+.ex-pill.done { color: var(--accent-text); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.ex-pill.on { background: var(--accent); color: var(--on-accent); box-shadow: none; }
+.ex-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.ex-media-wrap .media { margin: 6px 0 10px; }
+.ex-howto-box { margin: 2px 0 8px; }
+.ex-howto-body { margin-top: 6px; padding: 10px 12px; border-radius: 12px; background: var(--surface-2); font-size: 14px; line-height: 1.45; }
+.ex-nav { display: flex; gap: 10px; margin: 10px 0 14px; }
+
+.ex-celebrate { display: flex; align-items: center; gap: 12px; background: var(--surface); box-shadow: inset 0 0 0 1.5px var(--accent), var(--shadow); }
+.ex-celebrate-body { flex: 1; min-width: 0; }
+.ex-celebrate-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.ex-celebrate-diagram { flex: none; width: 128px; }
+.celebrate-pill { display: inline-block; padding: 3px 10px; border-radius: var(--pill); background: var(--accent-soft); color: var(--accent-text); font: 600 12px var(--font); }
+.celebrate { box-shadow: inset 0 0 0 1.5px var(--accent), var(--shadow); }
+.celebrate .stats { flex-wrap: wrap; gap: 18px 24px; }
+.celebrate-diagram { margin: 12px 0 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.celebrate-work { text-align: left; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.celebrate-work h3 { margin: 0 0 8px; font-size: 15px; }
+.celebrate-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.celebrate-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border-radius: 12px; background: var(--surface-2); }
+.celebrate-list li .grow { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.celebrate-list li .muted { font-size: 12.5px; }
+
 /* ---- exercise library ---- */
 .media { margin: 14px 0; border-radius: var(--r-card); overflow: hidden; background: var(--surface-2); display: grid; place-items: center; }
 .media video { display: block; width: 100%; max-height: 360px; object-fit: contain; background: #000; }

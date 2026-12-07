@@ -5,7 +5,7 @@ export interface ExerciseRow {
   id: string; name: string; category: string | null; equipment: string | null; kind: string;
   primary_muscles: string[]; has_media: boolean;
 }
-interface ExerciseDetail extends ExerciseRow {
+export interface ExerciseDetail extends ExerciseRow {
   description: string | null; steps: string[]; instructions: string | null; secondary_muscles: string[];
   media_url: string | null; media_kind: 'video' | 'youtube' | 'image' | null;
 }
@@ -260,7 +260,10 @@ export function ExerciseBrowser({ onPick }: { onPick?: (e: ExerciseRow) => void 
 
   return (
     <div>
-      <input type="search" placeholder="Search by name, muscle or equipment" value={q} aria-label="Search exercises" onChange={(e) => setQ(e.target.value)} />
+      <div className="library-top">
+        <input type="search" placeholder="Search by name, muscle or equipment" value={q} aria-label="Search exercises" onChange={(e) => setQ(e.target.value)} />
+        <button type="button" className="plus-btn" aria-label="Create custom exercise" title="Create custom exercise" onClick={() => setCreating(true)}>+</button>
+      </div>
       <div className="chips" role="group" aria-label="Category">
         <button className="chip" aria-pressed={category === ''} onClick={() => setCategory('')}>All</button>
         {meta?.categories.map((c) => (
@@ -300,9 +303,6 @@ export function ExerciseBrowser({ onPick }: { onPick?: (e: ExerciseRow) => void 
         </div>
       )}
       {more && <button className="secondary" disabled={loading} onClick={loadMore}>{loading ? 'Loading…' : 'Show more'}</button>}
-      {!loading && items.length > 0 && (
-        <button className="secondary" onClick={() => setCreating(true)}>Create custom exercise</button>
-      )}
       {loading && items.length === 0 && <p className="muted">Loading…</p>}
     </div>
   );

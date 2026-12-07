@@ -1192,3 +1192,49 @@ test('scrypt PIN hashing verifies matching 4-digit PINs and rejects mismatches o
   assert.equal(verifyPin('246', h1), false);
   assert.equal(verifyPin('2468', 'malformed'), false);
 });
+
+import { nextExerciseAfterCheck, summarizeSessionMuscles } from '../../web/src/workoutFlow.ts';
+
+test('workout flow scenarios: auto-advance, shuffle by sets, rotate by sets, and manual navigation', () => {
+  const mk = (doneFlags: boolean[]) => ({ sets: doneFlags.map((done) => ({ done })) });
+
+  // Scenario 1 (auto_advance): stays until all sets of current exercise are done, then moves to next unfinished.
+  assert.deepEqual(nextExerciseAfterCheck([mk([true, false]), mk([false, false]), mk([false])], 0, 'auto_advance'), {
+    nextIndex: 0, completedExercise: false, completedWorkout: false,
+  });
+  assert.deepEqual(nextExerciseAfterCheck([mk([true, true]), mk([true, true]), mk([false])], 0, 'auto_advance'), {
+    nextIndex: 2, completedExercise: true, completedWorkout: false,
+  });
+
+  // Scenario 2 (shuffle_sets): picks another unfinished exercise after any set, even when current exercise has remaining sets.
+  assert.deepEqual(nextExerciseAfterCheck([mk([true, false]), mk([true, true]), mk([false, false])], 0, 'shuffle_sets', () => 0.9), {
+    nextIndex: 2, completedExercise: false, completedWorkout: false,
+  });
+
+  // Circuit (cycle_sets): rotates in order skipping already-finished exercises.
+  assert.deepEqual(nextExerciseAfterCheck([mk([true, false]), mk([true, true]), mk([false, false])], 0, 'cycle_sets'), {
+    nextIndex: 2, completedExercise: false, completedWorkout: false,
+  });
+
+  // Manual and list keep focus on current exercise.
+  assert.deepEqual(nextExerciseAfterCheck([mk([true, true]), mk([false, false])], 0, 'manual'), {
+    nextIndex: 0, completedExercise: true, completedWorkout: false,
+  });
+
+  // When every set in the workout is finished, report completedWorkout cleanly without jumping away.
+  assert.deepEqual(nextExerciseAfterCheck([mk([true]), mk([true])], 1, 'auto_advance'), {
+    nextIndex: 1, completedExercise: true, completedWorkout: true,
+  });
+});
+
+test('summarizeSessionMuscles highlights primary (1x) and secondary (0.5x) muscles across all 18 groups', () => {
+  const stats = summarizeSessionMuscles([
+    { name: 'Bench Press', sets: 3, volume: 1800, category: 'Chest', primary_muscles: ['pectorals'], secondary_muscles: ['triceps', 'shoulders'] },
+    { name: 'Cable Fly', sets: 2, volume: 400, category: 'Chest', primary_muscles: [], secondary_muscles: [] },
+  ]);
+  assert.equal(stats.length, 18);
+  assert.equal(stats.find((m) => m.id === 'chest')!.sets, 5);
+  assert.equal(stats.find((m) => m.id === 'triceps')!.sets, 1.5);
+  assert.equal(stats.find((m) => m.id === 'shoulders')!.sets, 1.5);
+  assert.equal(stats.find((m) => m.id === 'quads')!.sets, 0);
+});
