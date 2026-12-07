@@ -139,14 +139,19 @@ function RoutinesView({ onEditing }: { onEditing: (editing: boolean) => void }) 
   const [routines, setRoutines] = useState<Routine[] | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [err, setErr] = useState('');
-  const load = () => api<Routine[]>('/routines').then(setRoutines).catch((e: Error) => setErr(e.message));
+  const load = () => api<Routine[]>('/routines').then((r) => { setErr(''); setRoutines(r); }).catch((e: Error) => setErr(e.message));
   useEffect(() => { void load(); }, []);
   useEffect(() => { onEditing(Boolean(editing)); }, [editing]);
 
   async function remove(r: Routine) {
     if (!confirm(`Delete “${r.name}”? Past workouts stay in your history.`)) return;
-    await api(`/routines/${r.id}`, { method: 'DELETE' }).catch((e: Error) => setErr(e.message));
-    void load();
+    setErr('');
+    try {
+      await api(`/routines/${r.id}`, { method: 'DELETE' });
+      void load();
+    } catch (e) {
+      setErr((e as Error).message);
+    }
   }
 
   if (editing) return <Editor initial={editing} onClose={(saved) => { setEditing(null); if (saved) void load(); }} />;

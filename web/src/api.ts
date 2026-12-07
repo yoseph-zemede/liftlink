@@ -24,14 +24,16 @@ export const tg = window.Telegram?.WebApp;
 const devUser = import.meta.env.VITE_DEV_USER as string | undefined; // browser-only testing, see README
 
 export async function api<T = unknown>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
-  const headers: Record<string, string> = { 'content-type': 'application/json', 'ngrok-skip-browser-warning': '1' };
+  const hasBody = init.body !== undefined;
+  const headers: Record<string, string> = { 'ngrok-skip-browser-warning': '1' };
+  if (hasBody) headers['content-type'] = 'application/json';
   if (tg?.initData) headers.authorization = `tma ${tg.initData}`;
   else if (devUser) headers['x-dev-user'] = devUser;
 
   const res = await fetch(`/api${path}`, {
-    method: init.method ?? (init.body ? 'POST' : 'GET'),
+    method: init.method ?? (hasBody ? 'POST' : 'GET'),
     headers,
-    body: init.body ? JSON.stringify(init.body) : undefined,
+    body: hasBody ? JSON.stringify(init.body) : undefined,
   });
   if (res.status === 204) return undefined as T;
   const data = await res.json().catch(() => ({}));

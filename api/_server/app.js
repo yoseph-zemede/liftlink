@@ -149,11 +149,23 @@ async function statsFor(uid) {
 // ---------- app ----------
 export function buildApp() {
     const app = Fastify({ logger: true });
+    // Allow empty bodies even when a client sends Content-Type: application/json (e.g. DELETE requests).
+    const defaultJsonParser = app.getDefaultJsonParser('error', 'ignore');
+    app.removeContentTypeParser('application/json');
+    app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
+        if (body.trim() === '')
+            return done(null, undefined);
+        return defaultJsonParser(req, body, done);
+    });
     app.setErrorHandler((err, _req, reply) => {
         if (err instanceof ZodError)
             return reply.code(400).send({ error: 'Invalid input', issues: err.issues });
         if (err instanceof HttpError)
             return reply.code(err.status).send({ error: err.message });
+        const status = err.statusCode;
+        if (typeof status === 'number' && status >= 400 && status < 500) {
+            return reply.code(status).send({ error: err.message });
+        }
         app.log.error(err);
         return reply.code(500).send({ error: 'Something went wrong' });
     });
