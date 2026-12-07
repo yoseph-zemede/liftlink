@@ -71,7 +71,39 @@ export const savePlates = (unit: Unit, setup: PlateSetup) => write(`ll.plates.${
 import { type DiagramPref } from './home';
 
 const DIAGRAM = 'll.diagram';
+const TRAINING = 'll.training';
 export type { DiagramPref, DiagramVariant } from './home';
+export type SpeedUnit = 'km/h' | 'mph';
+export type WeightDecimals = 0 | 1 | 2;
+
+export interface TrainingPrefs {
+  speedUnit: SpeedUnit;
+  weightDecimals: WeightDecimals;
+  restSeconds: number;
+  restPauseSeconds: number;
+}
+
+export const DEFAULT_TRAINING_PREFS: TrainingPrefs = {
+  speedUnit: 'km/h',
+  weightDecimals: 2,
+  restSeconds: 90,
+  restPauseSeconds: 20,
+};
+
+export function loadTrainingPrefs(): TrainingPrefs {
+  const saved = read<Partial<TrainingPrefs> | null>(TRAINING, null);
+  const speedUnit: SpeedUnit = saved?.speedUnit === 'mph' ? 'mph' : 'km/h';
+  const weightDecimals: WeightDecimals = saved?.weightDecimals === 0 || saved?.weightDecimals === 1 || saved?.weightDecimals === 2 ? saved.weightDecimals : 2;
+  const restSeconds = typeof saved?.restSeconds === 'number' && Number.isFinite(saved.restSeconds) && saved.restSeconds >= 10 && saved.restSeconds <= 600
+    ? Math.round(saved.restSeconds)
+    : DEFAULT_TRAINING_PREFS.restSeconds;
+  const restPauseSeconds = typeof saved?.restPauseSeconds === 'number' && Number.isFinite(saved.restPauseSeconds) && saved.restPauseSeconds >= 5 && saved.restPauseSeconds <= 180
+    ? Math.round(saved.restPauseSeconds)
+    : DEFAULT_TRAINING_PREFS.restPauseSeconds;
+  return { speedUnit, weightDecimals, restSeconds, restPauseSeconds };
+}
+
+export const saveTrainingPrefs = (prefs: TrainingPrefs) => write(TRAINING, prefs);
 
 export function loadDiagramPref(): DiagramPref {
   try {
@@ -86,9 +118,9 @@ export function saveDiagramPref(pref: DiagramPref) {
   try { localStorage.setItem(DIAGRAM, pref); } catch { /* ignore */ }
 }
 
-/** Removes all locally cached drafts, pending uploads and plate/diagram preferences. */
+/** Removes all locally cached drafts, pending uploads and plate/diagram/training preferences. */
 export function clearLocalData() {
-  for (const key of [DRAFT, PENDING, DIAGRAM, 'll.plates.kg', 'll.plates.lb']) {
+  for (const key of [DRAFT, PENDING, DIAGRAM, TRAINING, 'll.plates.kg', 'll.plates.lb']) {
     try { localStorage.removeItem(key); } catch { /* ignore */ }
   }
 }

@@ -11,7 +11,7 @@ export function AppearanceSettings() {
   const choose = (next: Appearance) => { setA(next); setAppearance(next); };
   return (
     <>
-      <h2>Appearance</h2>
+      <p className="section-label">Theme & mode</p>
       <p className="muted">Auto follows Telegram, so the app switches with it. Every theme comes in light and dark.</p>
       <div className="segmented" role="group" aria-label="Light or dark">
         {MODES.map(([key, label]) => <button key={key} className="seg" aria-pressed={a.mode === key} onClick={() => choose({ ...a, mode: key })}>{label}</button>)}

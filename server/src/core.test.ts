@@ -769,6 +769,15 @@ test('API routes: DELETE with content-type application/json and empty body works
     if (sql.includes('INSERT INTO member_profiles (user_id, target_weight_kg')) return { rows: [], rowCount: 1 };
     if (sql.startsWith('SELECT target_weight_kg FROM member_profiles')) return { rows: [{ target_weight_kg: 72.5 }], rowCount: 1 };
     if (sql.startsWith('SELECT gender FROM member_profiles')) return { rows: [{ gender: 'female' }], rowCount: 1 };
+    if (sql.startsWith('UPDATE users SET unit = COALESCE')) {
+      return {
+        rows: [{
+          id: String(params[0]), telegram_id: 42, first_name: 'Anna', username: 'anna', language: 'en',
+          unit: params[1] ?? 'kg', week_start: params[2] ?? 1, is_trainer: true, gym_name: 'Iron', location: 'City',
+          onboarded_at: '2026-12-01T00:00:00Z', discoverable: true, has_photo: false, photo_updated_at: null,
+        }],
+      };
+    }
     if (sql.includes('FROM sets s') && sql.includes('e.primary_muscles')) {
       return {
         rows: [{
@@ -917,6 +926,10 @@ test('API routes: DELETE with content-type application/json and empty body works
   const getGoal = await app.inject({ method: 'GET', url: '/api/body/goal', headers });
   assert.equal(getGoal.statusCode, 200);
   assert.deepEqual(getGoal.json(), { target_weight_kg: 72.5 });
+
+  const patchWeekStart = await app.inject({ method: 'PATCH', url: '/api/me', headers, payload: { week_start: 0 } });
+  assert.equal(patchWeekStart.statusCode, 200);
+  assert.equal(patchWeekStart.json().week_start, 0);
 });
 
 import { computeWeekStreaks, MUSCLE_GROUPS, resolveMuscles, summarizeMuscles } from './analytics.ts';
@@ -985,7 +998,7 @@ test('analytics: week streaks count consecutive Monday-start weeks and stay aliv
   assert.deepEqual(broken, { current: 0, best: 1 });
 });
 
-import { resolveDiagramVariant } from '../../web/src/home.ts';
+import { formatWeight, resolveDiagramVariant } from '../../web/src/home.ts';
 
 test('muscle diagram variant resolves from Settings override and client gender with male default', () => {
   assert.equal(resolveDiagramVariant('auto', 'female'), 'female');
@@ -995,4 +1008,17 @@ test('muscle diagram variant resolves from Settings override and client gender w
   assert.equal(resolveDiagramVariant('male', 'female'), 'male');
   assert.equal(resolveDiagramVariant('female', 'male'), 'female');
   assert.equal(resolveDiagramVariant('female', null), 'female');
+});
+
+test('weekDays supports Sunday start and formatWeight respects decimal precision', () => {
+  const wed = new Date(2026, 11, 9, 12, 0); // Wednesday 9 Dec 2026
+  const sunWeek = weekDays(wed, [new Date(2026, 11, 6, 9, 0).toISOString()], 'en', 0);
+  assert.deepEqual(sunWeek.map((d) => d.key), ['2026-12-06', '2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12']);
+  assert.equal(sunWeek[0].done, true);
+  assert.equal(sunWeek[3].today, true);
+
+  assert.equal(formatWeight(62.55, 0), '63');
+  assert.equal(formatWeight(62.55, 1), '62.6');
+  assert.equal(formatWeight(62.55, 2), '62.55');
+  assert.equal(formatWeight(60, 2), '60');
 });

@@ -3,12 +3,12 @@ import { api, haptic } from './api';
 import { Picker } from './Picker';
 import { RestTimer, type Rest } from './Timer';
 import {
-  DEFAULT_DELOAD, DEFAULT_REST_SECONDS, draftFromRoutine, emptyDraft, mmss, newSet, setsFromLast, summarize, toPayload, toggleWarmup,
+  DEFAULT_DELOAD, draftFromRoutine, emptyDraft, mmss, newSet, setsFromLast, summarize, toPayload, toggleWarmup,
   type Draft, type LastMap, type Routine,
 } from './draft';
-import { greeting, placeLine, weekDays } from './home';
+import { formatWeight, greeting, placeLine, weekDays } from './home';
 import { describePlates, platesFor } from './plates';
-import { flushPending, loadDraft, loadPlates, pendingCount, queueWorkout, saveDraft } from './store';
+import { flushPending, loadDraft, loadPlates, loadTrainingPrefs, pendingCount, queueWorkout, saveDraft } from './store';
 import { Empty, PageHead } from './ui';
 import type { User } from './types';
 
@@ -45,6 +45,7 @@ export function Workout({ user }: { user: User }) {
   const [deload, setDeload] = useState(false);
   const [focus, setFocus] = useState<{ i: number; j: number } | null>(null);
   const plateSetup = loadPlates(unit);
+  const trainingPrefs = loadTrainingPrefs();
   const elapsed = useElapsed(draft?.started_at);
   const idle = !draft;
 
@@ -67,14 +68,23 @@ export function Workout({ user }: { user: User }) {
     const last = await fetchLast(r.exercises.map((e) => e.exercise_id));
     const plates = loadPlates(unit).plates;
     const increment = plates.length ? 2 * Math.min(...plates) : unit === 'kg' ? 2.5 : 5; // the smallest pair of plates
-    setDraft(draftFromRoutine(r, last, deload ? { ...DEFAULT_DELOAD, increment } : undefined));
+    const next = draftFromRoutine(r, last, deload ? { ...DEFAULT_DELOAD, increment } : undefined);
+    for (const ex of next.exercises) {
+      for (const s of ex.sets) {
+        if (s.weight !== '') s.weight = formatWeight(Number(s.weight), trainingPrefs.weightDecimals);
+      }
+    }
+    setDraft(next);
     setBusy(false);
   }
 
   async function addExercise(e: { id: string; name: string; kind: string }) {
     setPicking(false);
     const last = (await fetchLast([e.id]))[e.id];
-    update((d) => { d.exercises.push({ exercise_id: e.id, name: e.name, kind: e.kind, rest_seconds: null, sets: setsFromLast(last) }); });
+    const sets = setsFromLast(last).map((s) => (
+      s.weight !== '' ? { ...s, weight: formatWeight(Number(s.weight), trainingPrefs.weightDecimals) } : s
+    ));
+    update((d) => { d.exercises.push({ exercise_id: e.id, name: e.name, kind: e.kind, rest_seconds: null, sets }); });
   }
 
   async function finish() {
@@ -98,7 +108,10 @@ export function Workout({ user }: { user: User }) {
     const s = draft!.exercises[i].sets[j];
     haptic();
     if (!s.done && s.set_type !== 'warmup') {
-      setRest({ endAt: Date.now() + (draft!.exercises[i].rest_seconds ?? DEFAULT_REST_SECONDS) * 1000 });
+      const secs = s.set_type === 'rest_pause'
+        ? trainingPrefs.restPauseSeconds
+        : (draft!.exercises[i].rest_seconds ?? trainingPrefs.restSeconds);
+      setRest({ endAt: Date.now() + secs * 1000 });
     }
     update((d) => { d.exercises[i].sets[j].done = !s.done; });
   }
@@ -106,7 +119,7 @@ export function Workout({ user }: { user: User }) {
   // ---------- home: no workout in progress ----------
   if (!draft) {
     const now = new Date();
-    const week = weekDays(now, weekStarts);
+    const week = weekDays(now, weekStarts, undefined, user.week_start ?? 1);
     const trainedDays = week.filter((d) => d.done).length;
     const today = routines?.find((r) => r.weekday === now.getDay());
     const others = routines?.filter((r) => r !== today) ?? [];

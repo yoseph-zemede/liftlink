@@ -5,6 +5,7 @@ export interface User {
   first_name: string;
   username: string | null;
   unit: Unit;
+  week_start?: 0 | 1;
   is_trainer: boolean;
   gym_name: string | null;
   location: string | null;
