@@ -26,4 +26,6 @@ export const config = {
     chapaSecretKey: process.env.CHAPA_SECRET_KEY ?? '',
     chapaEncryptionKey: process.env.CHAPA_ENCRYPTION_KEY ?? '',
     chapaWebhookSecret: process.env.CHAPA_WEBHOOK_SECRET ?? '',
+    verifyEtApiKey: process.env.VERIFY_ET_API_KEY ?? '',
+    verifyEtWebhookSecret: process.env.VERIFY_ET_WEBHOOK_SECRET ?? '',
 };

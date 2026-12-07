@@ -443,6 +443,14 @@ export function registerAdminRoutes(app) {
         const b = z.object({
             trial_days: z.number().int().min(0).max(365).optional(),
             enforced: z.boolean().optional(),
+            verify_et_enabled: z.boolean().optional(),
+            verify_et_api_key: z.string().trim().max(240).optional(),
+            verify_et_webhook_secret: z.string().trim().max(240).optional(),
+            verify_et_telebirr: z.string().trim().max(80).nullish(),
+            verify_et_cbe_account: z.string().trim().max(40).nullish(),
+            verify_et_account_name: z.string().trim().max(80).nullish(),
+            verify_et_instructions: z.string().trim().max(400).nullish(),
+            chapa_enabled: z.boolean().optional(),
             chapa_mode: z.enum(['test', 'live']).optional(),
             chapa_public_key: z.string().trim().max(200).nullish(),
             chapa_secret_key: z.string().trim().max(200).optional(),
@@ -452,22 +460,39 @@ export function registerAdminRoutes(app) {
         const encSecret = b.chapa_secret_key ? encryptSecret(b.chapa_secret_key, secret) : null;
         const encCrypt = b.chapa_encryption_key ? encryptSecret(b.chapa_encryption_key, secret) : null;
         const encHook = b.chapa_webhook_secret ? encryptSecret(b.chapa_webhook_secret, secret) : null;
+        const encVetKey = b.verify_et_api_key ? encryptSecret(b.verify_et_api_key, secret) : null;
+        const encVetHook = b.verify_et_webhook_secret ? encryptSecret(b.verify_et_webhook_secret, secret) : null;
         await pool.query(`INSERT INTO billing_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING`);
         await pool.query(`UPDATE billing_settings SET
          trial_days = COALESCE($1, trial_days),
          enforced = COALESCE($2, enforced),
-         chapa_mode = COALESCE($3, chapa_mode),
-         chapa_public_key = CASE WHEN $4 THEN $5 ELSE chapa_public_key END,
-         chapa_secret_enc = COALESCE($6, chapa_secret_enc),
-         chapa_encryption_enc = COALESCE($7, chapa_encryption_enc),
-         chapa_webhook_secret_enc = COALESCE($8, chapa_webhook_secret_enc),
+         verify_et_enabled = COALESCE($3, verify_et_enabled),
+         verify_et_api_key_enc = COALESCE($4, verify_et_api_key_enc),
+         verify_et_webhook_secret_enc = COALESCE($5, verify_et_webhook_secret_enc),
+         verify_et_telebirr = CASE WHEN $6 THEN $7 ELSE verify_et_telebirr END,
+         verify_et_cbe_account = CASE WHEN $8 THEN $9 ELSE verify_et_cbe_account END,
+         verify_et_account_name = CASE WHEN $10 THEN $11 ELSE verify_et_account_name END,
+         verify_et_instructions = CASE WHEN $12 THEN $13 ELSE verify_et_instructions END,
+         chapa_enabled = COALESCE($14, chapa_enabled),
+         chapa_mode = COALESCE($15, chapa_mode),
+         chapa_public_key = CASE WHEN $16 THEN $17 ELSE chapa_public_key END,
+         chapa_secret_enc = COALESCE($18, chapa_secret_enc),
+         chapa_encryption_enc = COALESCE($19, chapa_encryption_enc),
+         chapa_webhook_secret_enc = COALESCE($20, chapa_webhook_secret_enc),
          updated_at = now()
        WHERE id = 1`, [
             b.trial_days ?? null,
             b.enforced ?? null,
+            b.verify_et_enabled ?? null,
+            encVetKey,
+            encVetHook,
+            b.verify_et_telebirr !== undefined, b.verify_et_telebirr || null,
+            b.verify_et_cbe_account !== undefined, b.verify_et_cbe_account || null,
+            b.verify_et_account_name !== undefined, b.verify_et_account_name || null,
+            b.verify_et_instructions !== undefined, b.verify_et_instructions || null,
+            b.chapa_enabled ?? null,
             b.chapa_mode ?? null,
-            b.chapa_public_key !== undefined,
-            b.chapa_public_key || null,
+            b.chapa_public_key !== undefined, b.chapa_public_key || null,
             encSecret,
             encCrypt,
             encHook,
@@ -475,11 +500,11 @@ export function registerAdminRoutes(app) {
         await audit(admin, 'update_billing_settings', 'billing_settings', '1', {
             ...(b.trial_days !== undefined ? { trial_days: b.trial_days } : {}),
             ...(b.enforced !== undefined ? { enforced: b.enforced } : {}),
+            ...(b.verify_et_enabled !== undefined ? { verify_et_enabled: b.verify_et_enabled } : {}),
+            ...(b.chapa_enabled !== undefined ? { chapa_enabled: b.chapa_enabled } : {}),
             ...(b.chapa_mode ? { chapa_mode: b.chapa_mode } : {}),
-            ...(b.chapa_public_key !== undefined ? { updated_public_key: true } : {}),
-            ...(encSecret ? { updated_secret_key: true } : {}),
-            ...(encCrypt ? { updated_encryption_key: true } : {}),
-            ...(encHook ? { updated_webhook_secret: true } : {}),
+            ...(encVetKey ? { updated_verify_et_key: true } : {}),
+            ...(encSecret ? { updated_chapa_secret_key: true } : {}),
         });
         return sanitizeBillingSettings(await loadBillingRuntime());
     });

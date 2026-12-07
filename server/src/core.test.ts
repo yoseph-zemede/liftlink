@@ -723,6 +723,14 @@ test('API routes: DELETE with content-type application/json and empty body works
   let billingRow = {
     trial_days: 14,
     enforced: true,
+    verify_et_enabled: true,
+    verify_et_api_key_enc: null as string | null,
+    verify_et_webhook_secret_enc: null as string | null,
+    verify_et_telebirr: null as string | null,
+    verify_et_cbe_account: null as string | null,
+    verify_et_account_name: null as string | null,
+    verify_et_instructions: null as string | null,
+    chapa_enabled: false,
     chapa_mode: 'test',
     chapa_public_key: '',
     chapa_secret_enc: null as string | null,
@@ -926,11 +934,19 @@ test('API routes: DELETE with content-type application/json and empty body works
     if (sql.startsWith('UPDATE billing_settings SET')) {
       if (params[0] != null) billingRow.trial_days = Number(params[0]);
       if (params[1] != null) billingRow.enforced = Boolean(params[1]);
-      if (params[2] != null) billingRow.chapa_mode = String(params[2]);
-      if (params[3]) billingRow.chapa_public_key = String(params[4] ?? '');
-      if (params[5]) billingRow.chapa_secret_enc = String(params[5]);
-      if (params[6]) billingRow.chapa_encryption_enc = String(params[6]);
-      if (params[7]) billingRow.chapa_webhook_secret_enc = String(params[7]);
+      if (params[2] != null) billingRow.verify_et_enabled = Boolean(params[2]);
+      if (params[3] != null) billingRow.verify_et_api_key_enc = String(params[3]);
+      if (params[4] != null) billingRow.verify_et_webhook_secret_enc = String(params[4]);
+      if (params[5]) billingRow.verify_et_telebirr = params[6] == null ? null : String(params[6]);
+      if (params[7]) billingRow.verify_et_cbe_account = params[8] == null ? null : String(params[8]);
+      if (params[9]) billingRow.verify_et_account_name = params[10] == null ? null : String(params[10]);
+      if (params[11]) billingRow.verify_et_instructions = params[12] == null ? null : String(params[12]);
+      if (params[13] != null) billingRow.chapa_enabled = Boolean(params[13]);
+      if (params[14] != null) billingRow.chapa_mode = String(params[14]);
+      if (params[15]) billingRow.chapa_public_key = String(params[16] ?? '');
+      if (params[17] != null) billingRow.chapa_secret_enc = String(params[17]);
+      if (params[18] != null) billingRow.chapa_encryption_enc = String(params[18]);
+      if (params[19] != null) billingRow.chapa_webhook_secret_enc = String(params[19]);
       return { rows: [], rowCount: 1 };
     }
     if (sql.startsWith('INSERT INTO subscription_plans')) {
@@ -1233,13 +1249,18 @@ test('API routes: DELETE with content-type application/json and empty body works
   });
   assert.equal(auditRes.statusCode, 200);
 
-  // Admin configures Chapa test keys + subscription plans; expired 2-week trial user is gated (402) except billing
+  // Admin configures Verify.et + Chapa toggles & keys + subscription plans; expired 2-week trial user is gated (402) except billing
   const saveCfg = await app.inject({
     method: 'PUT', url: '/api/admin/billing/settings',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${ownerToken}` },
     payload: {
       trial_days: 14,
       enforced: true,
+      verify_et_enabled: true,
+      verify_et_api_key: 'VERIFY_BANK_ET_demo_key_9988',
+      verify_et_telebirr: '0911223344',
+      verify_et_cbe_account: '1000123456789',
+      chapa_enabled: true,
       chapa_mode: 'test',
       chapa_public_key: 'CHAPUBK_TEST-demo123456',
       chapa_secret_key: 'CHASECK_TEST-secret987654',
@@ -1247,9 +1268,13 @@ test('API routes: DELETE with content-type application/json and empty body works
     },
   });
   assert.equal(saveCfg.statusCode, 200);
+  assert.equal(saveCfg.json().verify_et_enabled, true);
+  assert.equal(saveCfg.json().verify_et_ready, true);
+  assert.equal(saveCfg.json().chapa_enabled, true);
   assert.equal(saveCfg.json().chapa_ready, true);
   assert.equal(saveCfg.json().has_secret_key, true);
   assert.equal(saveCfg.json().secret_key_masked.includes('secret987654'), false);
+  assert.equal(saveCfg.json().verify_et_api_key_masked.includes('demo_key_9988'), false);
 
   const createPlan = await app.inject({
     method: 'POST', url: '/api/admin/billing/plans',
@@ -1271,8 +1296,25 @@ test('API routes: DELETE with content-type application/json and empty body works
 
   const plansForExpired = await app.inject({ method: 'GET', url: '/api/billing/plans', headers: expiredHeaders });
   assert.equal(plansForExpired.statusCode, 200);
+  assert.equal(plansForExpired.json().providers.verify_et.enabled, true);
+  assert.equal(plansForExpired.json().providers.verify_et.ready, true);
+  assert.equal(plansForExpired.json().providers.chapa.enabled, true);
   assert.equal(plansForExpired.json().chapa_ready, true);
   assert.equal(plansForExpired.json().plans.length, 1);
+
+  // Admin disables Chapa, leaving only Verify.et active
+  const disableChapa = await app.inject({
+    method: 'PUT', url: '/api/admin/billing/settings',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${ownerToken}` },
+    payload: { chapa_enabled: false },
+  });
+  assert.equal(disableChapa.statusCode, 200);
+  assert.equal(disableChapa.json().chapa_enabled, false);
+  const chapaDisabledCheckout = await app.inject({
+    method: 'POST', url: '/api/billing/checkout', headers: expiredHeaders,
+    payload: { plan_id: ROUTINE_ID, email: 'test@example.com' },
+  });
+  assert.equal(chapaDisabledCheckout.statusCode, 400);
 
   const badWebhook = await app.inject({
     method: 'POST', url: '/api/webhooks/chapa',
@@ -1280,6 +1322,13 @@ test('API routes: DELETE with content-type application/json and empty body works
     payload: { tx_ref: 'll-123' },
   });
   assert.equal(badWebhook.statusCode, 401);
+
+  const badVetWebhook = await app.inject({
+    method: 'POST', url: '/api/webhooks/verify-et',
+    headers: { 'content-type': 'application/json', 'x-webhook-timestamp': String(Math.floor(Date.now() / 1000)), 'x-webhook-signature': 'sha256=deadbeef' },
+    payload: { verificationId: 'v-1' },
+  });
+  assert.equal(badVetWebhook.statusCode, 401);
 });
 
 import { computeWeekStreaks, MUSCLE_GROUPS, resolveMuscles, summarizeMuscles } from './analytics.ts';
@@ -1524,4 +1573,34 @@ test('chapa helpers: AES-GCM key encryption, webhook signature verification, and
 
   const encrypted3des = encryptChapaDirectPayload({ amount: 100 }, '123456789012345678901234');
   assert.ok(encrypted3des.length > 0);
+});
+
+import { buildVerifyEtPayload, normalizeVerifyEtResponse, verifyVerifyEtWebhookSignature } from './verify-et.ts';
+
+test('verify.et helpers: Telebirr/CBE payload mapping, HMAC webhook verification and response normalization', () => {
+  assert.deepEqual(buildVerifyEtPayload({ bank: 'telebirr', reference: ' CE2513001 ' }), {
+    bank: 'telebirr', transactionNumber: 'CE2513001',
+  });
+  assert.deepEqual(buildVerifyEtPayload({ bank: 'cbe', reference: 'FT26123', cbeAccount: '1000123456789' }), {
+    bank: 'cbe', reference: 'FT26123', accountNumber: '1000123456789',
+  });
+  assert.deepEqual(buildVerifyEtPayload({ bank: 'cbe', reference: 'FT26123', cbeAccount: '12345678' }), {
+    bank: 'cbe', reference: 'FT26123', accountSuffix: '12345678',
+  });
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const raw = JSON.stringify({ verified: true, amount: 299 });
+  const digest = createHmac('sha256', 'whsec_test_123').update(`${nowSec}.${raw}`).digest('hex');
+  assert.equal(verifyVerifyEtWebhookSignature(raw, String(nowSec), `sha256=${digest}`, 'whsec_test_123', nowSec * 1000), true);
+  assert.equal(verifyVerifyEtWebhookSignature(raw, String(nowSec - 600), `sha256=${digest}`, 'whsec_test_123', nowSec * 1000), false);
+  assert.equal(verifyVerifyEtWebhookSignature(raw, String(nowSec), 'sha256=bad', 'whsec_test_123', nowSec * 1000), false);
+
+  const ok = normalizeVerifyEtResponse({
+    success: true,
+    data: { verified: true, amount: '299', currency: 'ETB', senderName: 'Abebe', referenceNumber: 'FT26123', verificationId: 'v-99' },
+  }, 'FT26123');
+  assert.equal(ok.verified, true);
+  assert.equal(ok.status, 'paid');
+  assert.equal(ok.amount, 299);
+  assert.equal(ok.verificationId, 'v-99');
 });

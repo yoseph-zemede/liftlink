@@ -332,12 +332,12 @@ export function Settings({ me, onUser, onRefresh, onReset, onLock, onOpenBilling
                     <span className="muted">
                       {me.subscription.status === 'active' && me.subscription.expires_at
                         ? `Renews / valid through ${new Date(me.subscription.expires_at).toLocaleDateString()}`
-                        : `Includes all features during your ${me.subscription.trial_days}-day trial. Pay anytime with Chapa.`}
+                        : `Includes all features during your ${me.subscription.trial_days}-day trial.`}
                     </span>
                   </div>
                   {onOpenBilling && (
                     <button className="secondary" onClick={onOpenBilling}>
-                      {me.subscription.status === 'active' ? 'Extend or view plans' : 'Subscribe with Chapa'}
+                      {me.subscription.status === 'active' ? 'Extend or view plans' : 'Subscribe now'}
                     </button>
                   )}
                 </div>

@@ -14,11 +14,30 @@ interface Plan {
   features: string[];
 }
 
+interface BankOption { id: string; label: string; hint: string }
+
 interface PlansPayload {
   trial_days: number;
   enforced: boolean;
   chapa_ready: boolean;
   chapa_mode: 'test' | 'live';
+  providers?: {
+    verify_et: {
+      enabled: boolean;
+      ready: boolean;
+      banks: BankOption[];
+      telebirr_account: string | null;
+      cbe_account: string | null;
+      account_name: string | null;
+      instructions: string | null;
+    };
+    chapa: {
+      enabled: boolean;
+      ready: boolean;
+      mode: 'test' | 'live';
+      public_key: string | null;
+    };
+  };
   plans: Plan[];
 }
 
@@ -39,8 +58,8 @@ const cycleLabel = (count: number, unit: 'day' | 'month' | 'year') =>
   count === 1 ? `/ ${unit}` : `/ ${count} ${unit}s`;
 
 /**
- * Customer billing & Chapa checkout screen. Rendered either as a full-screen paywall when the 2-week trial expires
- * or inside a dismissible sheet from Settings / the trial banner.
+ * Customer billing & checkout screen supporting Verify.et (Telebirr, CBE & Ethiopian banks)
+ * and Chapa hosted checkout, toggled by admins in the Admin Console.
  */
 export function SubscriptionView({
   subscription,
@@ -53,8 +72,16 @@ export function SubscriptionView({
 }) {
   const [data, setData] = useState<PlansPayload | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [gateway, setGateway] = useState<'verify_et' | 'chapa'>('verify_et');
+
+  // Verify.et form state
+  const [bank, setBank] = useState('telebirr');
+  const [reference, setReference] = useState('');
+
+  // Chapa form state
   const [email, setEmail] = useState(() => readStore(EMAIL_STORAGE_KEY));
   const [phone, setPhone] = useState('');
+
   const [pendingTx, setPendingTx] = useState(() => {
     const fromUrl = new URLSearchParams(window.location.search).get('tx_ref');
     return fromUrl || readStore(TX_STORAGE_KEY);
@@ -70,6 +97,10 @@ export function SubscriptionView({
       .then((res) => {
         setData(res);
         setSelectedId((cur) => cur ?? res.plans[0]?.id ?? null);
+        const vetOn = res.providers?.verify_et.enabled;
+        const chapaOn = res.providers?.chapa.enabled;
+        if (!vetOn && chapaOn) setGateway('chapa');
+        else setGateway('verify_et');
       })
       .catch((e: Error) => setErr(e.message));
   }, []);
@@ -88,9 +119,9 @@ export function SubscriptionView({
       } else if (res.status === 'failed' || res.status === 'cancelled') {
         writeStore(TX_STORAGE_KEY, null);
         setPendingTx('');
-        setErr('The payment was not completed. Please try again.');
+        setErr('The payment could not be verified. Please try again.');
       } else {
-        setMsg(`Payment status: ${res.status}. Complete checkout with Chapa and tap Verify again.`);
+        setMsg(`Verification status: ${res.status}. Please wait a few seconds and tap Verify again.`);
       }
     } catch (e) {
       setErr((e as Error).message);
@@ -107,7 +138,35 @@ export function SubscriptionView({
     }
   }, []);
 
-  async function startCheckout(e: React.FormEvent) {
+  async function submitVerifyEt(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedId) { setErr('Choose a plan first.'); return; }
+    if (reference.trim().length < 4) { setErr('Enter the transaction reference from your transfer receipt.'); return; }
+    setBusy(true); setErr(''); setMsg('');
+    try {
+      const res = await api<{ tx_ref: string; paid: boolean; pending: boolean; status: string }>('/billing/verify-et', {
+        method: 'POST',
+        body: { plan_id: selectedId, bank, reference: reference.trim() },
+      });
+      if (res.paid) {
+        writeStore(TX_STORAGE_KEY, null);
+        setPendingTx('');
+        setReference('');
+        setMsg('Payment confirmed via Verify.et! Your subscription is now active.');
+        await onActivated();
+      } else if (res.pending) {
+        writeStore(TX_STORAGE_KEY, res.tx_ref);
+        setPendingTx(res.tx_ref);
+        setMsg('Verification is processing with your bank. Tap Verify status in a moment.');
+      }
+    } catch (ex) {
+      setErr((ex as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function startChapaCheckout(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedId) { setErr('Choose a plan first.'); return; }
     if (!email.trim()) { setErr('Enter your email for your Chapa receipt.'); return; }
@@ -133,6 +192,12 @@ export function SubscriptionView({
       setBusy(false);
     }
   }
+
+  const vet = data?.providers?.verify_et;
+  const chapa = data?.providers?.chapa;
+  const bothOn = Boolean(vet?.enabled && chapa?.enabled);
+  const selectedPlan = data?.plans.find((p) => p.id === selectedId);
+  const selectedBank = vet?.banks.find((b) => b.id === bank);
 
   const content = (
     <section className={onClose ? undefined : 'sub-gate'}>
@@ -161,7 +226,7 @@ export function SubscriptionView({
         <p className="muted" style={{ margin: 0 }}>
           {subscription.status === 'active' && subscription.expires_at
             ? `Active until ${new Date(subscription.expires_at).toLocaleDateString()}. Renewing early extends from that date.`
-            : 'Subscribe via Chapa (Telebirr, CBE Birr, cards & bank transfer) to keep full access.'}
+            : 'Choose a plan below to keep full access to your workouts, analytics, and coaching.'}
         </p>
       </div>
 
@@ -170,8 +235,8 @@ export function SubscriptionView({
 
       {pendingTx && (
         <div className="card">
-          <h3>Pending Chapa Payment</h3>
-          <p className="muted">Complete the checkout in the opened window, then tap Verify below to activate immediately.</p>
+          <h3>Pending Payment Verification</h3>
+          <p className="muted">Tap Verify below to confirm your payment and unlock your subscription.</p>
           <div className="row">
             <button className="primary fit grow-btn" disabled={verifying} onClick={() => verifyTx(pendingTx)}>
               {verifying ? 'Verifying…' : 'Verify payment'}
@@ -190,7 +255,7 @@ export function SubscriptionView({
       ) : data.plans.length === 0 ? (
         <p className="notice">No subscription plans are currently published.</p>
       ) : (
-        <form onSubmit={startCheckout}>
+        <>
           <div className="sub-plans" role="radiogroup" aria-label="Subscription plans">
             {data.plans.map((p) => {
               const selected = selectedId === p.id;
@@ -222,26 +287,82 @@ export function SubscriptionView({
             })}
           </div>
 
-          <div className="card">
-            <label className="field" style={{ marginTop: 0 }}>
-              <span>Email address (for Chapa receipt)</span>
-              <input type="email" required placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
-            </label>
-            <label className="field" style={{ marginBottom: 4 }}>
-              <span>Phone number (optional)</span>
-              <input type="tel" placeholder="09xxxxxxxx" value={phone} onChange={(e) => setPhone(e.target.value)} />
-            </label>
-          </div>
-
-          {!data.chapa_ready && (
-            <p className="notice" role="status">
-              Chapa API keys have not been configured in Admin → Billing & Plans yet.
-            </p>
+          {bothOn && (
+            <div className="segmented" role="tablist" aria-label="Payment method">
+              <button role="tab" aria-selected={gateway === 'verify_et'} onClick={() => setGateway('verify_et')}>Telebirr / Bank (Verify.et)</button>
+              <button role="tab" aria-selected={gateway === 'chapa'} onClick={() => setGateway('chapa')}>Chapa Checkout</button>
+            </div>
           )}
-          <button className="primary" disabled={busy || !data.chapa_ready}>
-            {busy ? 'Opening Chapa…' : `Subscribe with Chapa${data.chapa_mode === 'test' ? ' (Test)' : ''}`}
-          </button>
-        </form>
+
+          {!vet?.enabled && !chapa?.enabled && (
+            <p className="notice" role="status">Online payments are temporarily disabled by the administrator. Please check back soon.</p>
+          )}
+
+          {gateway === 'verify_et' && vet?.enabled && (
+            <form className="card" onSubmit={submitVerifyEt}>
+              <h3 style={{ marginTop: 0 }}>Pay via Telebirr / Bank Transfer</h3>
+              {(vet.telebirr_account || vet.cbe_account || vet.account_name || vet.instructions) && (
+                <div className="note" style={{ marginBottom: 12 }}>
+                  {selectedPlan && (
+                    <p style={{ margin: '0 0 6px' }}>
+                      <strong>Transfer {Number(selectedPlan.price).toLocaleString()} {selectedPlan.currency}</strong>
+                      {vet.account_name ? ` to ${vet.account_name}` : ''}:
+                    </p>
+                  )}
+                  {vet.telebirr_account && <p style={{ margin: '2px 0' }}>Telebirr: <strong>{vet.telebirr_account}</strong></p>}
+                  {vet.cbe_account && <p style={{ margin: '2px 0' }}>CBE Account: <strong>{vet.cbe_account}</strong></p>}
+                  {vet.instructions && <p style={{ margin: '6px 0 0' }}>{vet.instructions}</p>}
+                </div>
+              )}
+
+              <label className="field" style={{ marginTop: 0 }}>
+                <span>Payment method used</span>
+                <select value={bank} onChange={(e) => setBank(e.target.value)}>
+                  {vet.banks.map((b) => <option key={b.id} value={b.id}>{b.label}</option>)}
+                </select>
+              </label>
+
+              <label className="field">
+                <span>Transaction reference / Receipt ID</span>
+                <input
+                  required
+                  placeholder={selectedBank?.hint ?? 'Transaction ID / FT reference'}
+                  value={reference}
+                  onChange={(e) => setReference(e.target.value)}
+                />
+                <p className="hint">{selectedBank?.hint}</p>
+              </label>
+
+              {!vet.ready && (
+                <p className="notice" role="status">Verify.et API key has not been configured in Admin → Billing & Plans yet.</p>
+              )}
+              <button className="primary" disabled={busy || !vet.ready}>
+                {busy ? 'Verifying with Verify.et…' : 'Verify & Activate Subscription'}
+              </button>
+            </form>
+          )}
+
+          {gateway === 'chapa' && chapa?.enabled && (
+            <form onSubmit={startChapaCheckout}>
+              <div className="card">
+                <label className="field" style={{ marginTop: 0 }}>
+                  <span>Email address (for Chapa receipt)</span>
+                  <input type="email" required placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
+                </label>
+                <label className="field" style={{ marginBottom: 4 }}>
+                  <span>Phone number (optional)</span>
+                  <input type="tel" placeholder="09xxxxxxxx" value={phone} onChange={(e) => setPhone(e.target.value)} />
+                </label>
+              </div>
+              {!chapa.ready && (
+                <p className="notice" role="status">Chapa API keys have not been configured in Admin → Billing & Plans yet.</p>
+              )}
+              <button className="primary" disabled={busy || !chapa.ready}>
+                {busy ? 'Opening Chapa…' : `Subscribe with Chapa${chapa.mode === 'test' ? ' (Test)' : ''}`}
+              </button>
+            </form>
+          )}
+        </>
       )}
     </section>
   );

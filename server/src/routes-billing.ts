@@ -11,10 +11,23 @@ import { pool, tx } from './db.ts';
 import {
   computeExtendedExpiry, evaluateSubscriptionAccess, type BillingPolicy, type IntervalUnit,
 } from './subscription.ts';
+import {
+  normalizeVerifyEtResponse, pollVerifyEtVerification, submitVerifyEtVerification, VERIFY_ET_BANKS,
+  verifyVerifyEtWebhookSignature, type VerifyEtBank, type VerifyEtResult,
+} from './verify-et.ts';
 
 export interface BillingRuntime {
   trial_days: number;
   enforced: boolean;
+  verify_et_enabled: boolean;
+  verify_et_api_key: string;
+  verify_et_webhook_secret: string;
+  verify_et_telebirr: string;
+  verify_et_cbe_account: string;
+  verify_et_account_name: string;
+  verify_et_instructions: string;
+  verify_et_ready: boolean;
+  chapa_enabled: boolean;
   chapa_mode: 'test' | 'live';
   public_key: string;
   secret_key: string;
@@ -27,8 +40,10 @@ export async function loadBillingRuntime(): Promise<BillingRuntime> {
   const secretSeed = deriveSigningSecret(config.adminSessionSecret, config.botToken, config.databaseUrl);
   const res = await pool
     .query(
-      `SELECT trial_days, enforced, chapa_mode, chapa_public_key, chapa_secret_enc,
-              chapa_encryption_enc, chapa_webhook_secret_enc
+      `SELECT trial_days, enforced, chapa_enabled, verify_et_enabled,
+              chapa_mode, chapa_public_key, chapa_secret_enc, chapa_encryption_enc, chapa_webhook_secret_enc,
+              verify_et_api_key_enc, verify_et_webhook_secret_enc,
+              verify_et_telebirr, verify_et_cbe_account, verify_et_account_name, verify_et_instructions
        FROM billing_settings WHERE id = 1`,
     )
     .catch(() => ({ rows: [] as Record<string, unknown>[] }));
@@ -36,6 +51,16 @@ export async function loadBillingRuntime(): Promise<BillingRuntime> {
   const row = res.rows[0] as Record<string, unknown> | undefined;
   const trial_days = typeof row?.trial_days === 'number' ? row.trial_days : config.trialDays;
   const enforced = typeof row?.enforced === 'boolean' ? row.enforced : true;
+
+  const verify_et_enabled = typeof row?.verify_et_enabled === 'boolean' ? row.verify_et_enabled : true;
+  const verify_et_api_key = decryptSecret(row?.verify_et_api_key_enc as string | undefined, secretSeed) || config.verifyEtApiKey;
+  const verify_et_webhook_secret = decryptSecret(row?.verify_et_webhook_secret_enc as string | undefined, secretSeed) || config.verifyEtWebhookSecret;
+  const verify_et_telebirr = typeof row?.verify_et_telebirr === 'string' ? row.verify_et_telebirr : '';
+  const verify_et_cbe_account = typeof row?.verify_et_cbe_account === 'string' ? row.verify_et_cbe_account : '';
+  const verify_et_account_name = typeof row?.verify_et_account_name === 'string' ? row.verify_et_account_name : '';
+  const verify_et_instructions = typeof row?.verify_et_instructions === 'string' ? row.verify_et_instructions : '';
+
+  const chapa_enabled = typeof row?.chapa_enabled === 'boolean' ? row.chapa_enabled : false;
   const chapa_mode = row?.chapa_mode === 'live' ? 'live' : 'test';
   const public_key = (typeof row?.chapa_public_key === 'string' && row.chapa_public_key.trim()) || config.chapaPublicKey;
   const secret_key = decryptSecret(row?.chapa_secret_enc as string | undefined, secretSeed) || config.chapaSecretKey;
@@ -45,6 +70,15 @@ export async function loadBillingRuntime(): Promise<BillingRuntime> {
   return {
     trial_days,
     enforced,
+    verify_et_enabled,
+    verify_et_api_key,
+    verify_et_webhook_secret,
+    verify_et_telebirr,
+    verify_et_cbe_account,
+    verify_et_account_name,
+    verify_et_instructions,
+    verify_et_ready: Boolean(verify_et_api_key),
+    chapa_enabled,
     chapa_mode,
     public_key,
     secret_key,
@@ -58,6 +92,16 @@ export function sanitizeBillingSettings(rt: BillingRuntime) {
   return {
     trial_days: rt.trial_days,
     enforced: rt.enforced,
+    verify_et_enabled: rt.verify_et_enabled,
+    verify_et_ready: rt.verify_et_ready,
+    has_verify_et_api_key: Boolean(rt.verify_et_api_key),
+    verify_et_api_key_masked: maskApiKey(rt.verify_et_api_key),
+    has_verify_et_webhook_secret: Boolean(rt.verify_et_webhook_secret),
+    verify_et_telebirr: rt.verify_et_telebirr,
+    verify_et_cbe_account: rt.verify_et_cbe_account,
+    verify_et_account_name: rt.verify_et_account_name,
+    verify_et_instructions: rt.verify_et_instructions,
+    chapa_enabled: rt.chapa_enabled,
     chapa_mode: rt.chapa_mode,
     chapa_public_key: rt.public_key,
     has_secret_key: Boolean(rt.secret_key),
@@ -75,6 +119,10 @@ interface PaymentRecord {
   user_id: string;
   plan_name: string;
   tx_ref: string;
+  chapa_ref: string | null;
+  provider: 'chapa' | 'verify_et';
+  bank: string | null;
+  external_ref: string | null;
   amount: number;
   currency: string;
   interval_unit: IntervalUnit;
@@ -82,36 +130,10 @@ interface PaymentRecord {
   status: 'pending' | 'paid' | 'failed';
 }
 
-export async function verifyAndFulfillPayment(txRef: string, runtime?: BillingRuntime): Promise<{ paid: boolean; status: string }> {
-  const rt = runtime ?? (await loadBillingRuntime());
-  if (!rt.secret_key) throw new HttpError(503, 'Chapa secret key is not configured yet.');
-
-  const existing = (
-    await pool.query(
-      `SELECT id, user_id, plan_name, tx_ref, amount, currency, interval_unit, interval_count, status
-       FROM payments WHERE tx_ref = $1`,
-      [txRef],
-    )
-  ).rows[0] as PaymentRecord | undefined;
-
-  if (!existing) throw new HttpError(404, 'Payment transaction not found.');
-  if (existing.status === 'paid') return { paid: true, status: 'paid' };
-
-  const verified = await chapaVerifyTransaction(txRef, rt.secret_key);
-  if (!verified.paid) {
-    if (verified.status === 'failed' || verified.status === 'cancelled') {
-      await pool.query(`UPDATE payments SET status = 'failed' WHERE id = $1 AND status = 'pending'`, [existing.id]);
-    }
-    return { paid: false, status: verified.status };
-  }
-
-  if (verified.currency && verified.currency !== existing.currency.toUpperCase()) {
-    throw new HttpError(400, 'Payment currency mismatch.');
-  }
-  if (verified.amount + 0.01 < Number(existing.amount)) {
-    throw new HttpError(400, 'Paid amount does not match plan price.');
-  }
-
+async function grantSubscriptionInTx(
+  txRef: string,
+  meta: { upstreamRef: string | null; method: string | null; externalRef?: string | null },
+) {
   await tx(async (c) => {
     const locked = (
       await c.query(
@@ -125,9 +147,13 @@ export async function verifyAndFulfillPayment(txRef: string, runtime?: BillingRu
 
     await c.query(
       `UPDATE payments
-       SET status = 'paid', chapa_ref = $2, payment_method = $3, verified_at = now()
+       SET status = 'paid',
+           chapa_ref = COALESCE($2, chapa_ref),
+           payment_method = COALESCE($3, payment_method),
+           external_ref = COALESCE($4, external_ref),
+           verified_at = now()
        WHERE id = $1`,
-      [locked.id, verified.chapa_ref, verified.method],
+      [locked.id, meta.upstreamRef, meta.method, meta.externalRef ?? null],
     );
 
     const userRow = (await c.query(`SELECT subscription_expires_at FROM users WHERE id = $1 FOR UPDATE`, [locked.user_id])).rows[0];
@@ -145,7 +171,92 @@ export async function verifyAndFulfillPayment(txRef: string, runtime?: BillingRu
       [locked.user_id, nextExpiry.toISOString(), locked.plan_name],
     );
   });
+}
 
+async function applyVerifyEtResult(existing: PaymentRecord, res: VerifyEtResult): Promise<{ paid: boolean; status: string }> {
+  if (res.pending) {
+    if (res.verificationId && !existing.chapa_ref) {
+      await pool.query(`UPDATE payments SET chapa_ref = $2 WHERE id = $1`, [existing.id, res.verificationId]);
+    }
+    return { paid: false, status: 'pending' };
+  }
+  if (!res.verified) {
+    await pool.query(`UPDATE payments SET status = 'failed' WHERE id = $1 AND status = 'pending'`, [existing.id]);
+    return { paid: false, status: 'failed' };
+  }
+  if (res.currency && res.currency !== existing.currency.toUpperCase()) {
+    throw new HttpError(400, 'Payment currency mismatch.');
+  }
+  if (res.amount + 0.01 < Number(existing.amount)) {
+    throw new HttpError(400, `Verified transfer amount (${res.amount} ${res.currency}) is less than the plan price (${existing.amount} ${existing.currency}).`);
+  }
+
+  try {
+    await grantSubscriptionInTx(existing.tx_ref, {
+      upstreamRef: res.verificationId,
+      method: existing.bank ? `verify.et (${existing.bank})` : 'verify.et',
+      externalRef: res.reference ?? existing.external_ref,
+    });
+  } catch (e) {
+    if ((e as { code?: string }).code === '23505') {
+      throw new HttpError(409, 'This transaction reference has already been redeemed.');
+    }
+    throw e;
+  }
+  return { paid: true, status: 'paid' };
+}
+
+export async function verifyAndFulfillPayment(txRef: string, runtime?: BillingRuntime): Promise<{ paid: boolean; status: string }> {
+  const rt = runtime ?? (await loadBillingRuntime());
+
+  const existing = (
+    await pool.query(
+      `SELECT id, user_id, plan_name, tx_ref, chapa_ref, provider, bank, external_ref,
+              amount, currency, interval_unit, interval_count, status
+       FROM payments WHERE tx_ref = $1`,
+      [txRef],
+    )
+  ).rows[0] as PaymentRecord | undefined;
+
+  if (!existing) throw new HttpError(404, 'Payment transaction not found.');
+  if (existing.status === 'paid') return { paid: true, status: 'paid' };
+
+  if (existing.provider === 'verify_et') {
+    if (!rt.verify_et_api_key) throw new HttpError(503, 'Verify.et API key is not configured yet.');
+    const verificationId = existing.chapa_ref;
+    const res = verificationId
+      ? await pollVerifyEtVerification(rt.verify_et_api_key, verificationId, existing.external_ref ?? existing.tx_ref)
+      : await submitVerifyEtVerification({
+          apiKey: rt.verify_et_api_key,
+          bank: (existing.bank as VerifyEtBank) || 'telebirr',
+          reference: existing.external_ref ?? existing.tx_ref,
+          cbeAccount: rt.verify_et_cbe_account || null,
+          idempotencyKey: existing.tx_ref,
+        });
+    return applyVerifyEtResult(existing, res);
+  }
+
+  if (!rt.secret_key) throw new HttpError(503, 'Chapa secret key is not configured yet.');
+
+  const verified = await chapaVerifyTransaction(txRef, rt.secret_key);
+  if (!verified.paid) {
+    if (verified.status === 'failed' || verified.status === 'cancelled') {
+      await pool.query(`UPDATE payments SET status = 'failed' WHERE id = $1 AND status = 'pending'`, [existing.id]);
+    }
+    return { paid: false, status: verified.status };
+  }
+
+  if (verified.currency && verified.currency !== existing.currency.toUpperCase()) {
+    throw new HttpError(400, 'Payment currency mismatch.');
+  }
+  if (verified.amount + 0.01 < Number(existing.amount)) {
+    throw new HttpError(400, 'Paid amount does not match plan price.');
+  }
+
+  await grantSubscriptionInTx(existing.tx_ref, {
+    upstreamRef: verified.chapa_ref,
+    method: verified.method ?? 'chapa',
+  });
   return { paid: true, status: 'paid' };
 }
 
@@ -161,22 +272,118 @@ export function registerBillingRoutes(app: FastifyInstance) {
     return {
       trial_days: rt.trial_days,
       enforced: rt.enforced,
-      chapa_ready: rt.chapa_ready,
+      chapa_ready: rt.chapa_enabled && rt.chapa_ready,
       chapa_mode: rt.chapa_mode,
-      public_key: rt.public_key || null,
+      public_key: rt.chapa_enabled ? (rt.public_key || null) : null,
+      providers: {
+        verify_et: {
+          enabled: rt.verify_et_enabled,
+          ready: rt.verify_et_ready,
+          banks: VERIFY_ET_BANKS,
+          telebirr_account: rt.verify_et_telebirr || null,
+          cbe_account: rt.verify_et_cbe_account || null,
+          account_name: rt.verify_et_account_name || null,
+          instructions: rt.verify_et_instructions || null,
+        },
+        chapa: {
+          enabled: rt.chapa_enabled,
+          ready: rt.chapa_ready,
+          mode: rt.chapa_mode,
+          public_key: rt.chapa_enabled ? (rt.public_key || null) : null,
+        },
+      },
       plans: plansRes.rows,
     };
   });
 
   app.get('/api/billing/history', async (req) => {
     const { rows } = await pool.query(
-      `SELECT id, plan_name, tx_ref, amount, currency, interval_unit, interval_count, status, payment_method, verified_at, created_at
+      `SELECT id, provider, bank, external_ref, plan_name, tx_ref, amount, currency, interval_unit, interval_count,
+              status, payment_method, verified_at, created_at
        FROM payments WHERE user_id = $1 ORDER BY created_at DESC LIMIT 20`,
       [req.user.id],
     );
     return rows;
   });
 
+  // Verify.et bank / mobile money transfer verification
+  const bankIds = VERIFY_ET_BANKS.map((b) => b.id) as [VerifyEtBank, ...VerifyEtBank[]];
+  app.post('/api/billing/verify-et', async (req) => {
+    const b = z.object({
+      plan_id: z.string().uuid(),
+      bank: z.enum(bankIds),
+      reference: z.string().trim().min(4, 'Enter the transaction reference from your payment receipt.').max(250),
+    }).parse(req.body);
+
+    const rt = await loadBillingRuntime();
+    if (!rt.verify_et_enabled) throw new HttpError(400, 'Verify.et payments are currently disabled.');
+    if (!rt.verify_et_api_key) throw new HttpError(503, 'Verify.et API key is not configured yet. Contact support.');
+
+    const plan = (
+      await pool.query(
+        `SELECT id, name, price, currency, interval_unit, interval_count
+         FROM subscription_plans WHERE id = $1 AND active`,
+        [b.plan_id],
+      )
+    ).rows[0] as { id: string; name: string; price: number; currency: string; interval_unit: IntervalUnit; interval_count: number } | undefined;
+    if (!plan) throw new HttpError(404, 'Selected subscription plan is not available.');
+
+    const cleanRef = b.reference.trim();
+    const dup = await pool.query(
+      `SELECT id FROM payments WHERE status = 'paid' AND lower(bank) = lower($1) AND lower(external_ref) = lower($2) LIMIT 1`,
+      [b.bank, cleanRef],
+    );
+    if (dup.rows[0]) throw new HttpError(409, 'This transaction reference has already been redeemed.');
+
+    const tx_ref = `vet-${randomUUID()}`;
+    const inserted = (
+      await pool.query(
+        `INSERT INTO payments (user_id, plan_id, plan_name, tx_ref, provider, bank, external_ref, amount, currency, interval_unit, interval_count, status)
+         VALUES ($1, $2, $3, $4, 'verify_et', $5, $6, $7, $8, $9, $10, 'pending')
+         RETURNING id, user_id, plan_name, tx_ref, chapa_ref, provider, bank, external_ref, amount, currency, interval_unit, interval_count, status`,
+        [req.user.id, plan.id, plan.name, tx_ref, b.bank, cleanRef, plan.price, plan.currency, plan.interval_unit, plan.interval_count],
+      )
+    ).rows[0] as PaymentRecord;
+
+    let res: VerifyEtResult;
+    try {
+      res = await submitVerifyEtVerification({
+        apiKey: rt.verify_et_api_key,
+        bank: b.bank,
+        reference: cleanRef,
+        cbeAccount: rt.verify_et_cbe_account || null,
+        idempotencyKey: tx_ref,
+      });
+    } catch (e) {
+      await pool.query(`UPDATE payments SET status = 'failed' WHERE id = $1`, [inserted.id]).catch(() => undefined);
+      throw new HttpError(400, (e as Error).message);
+    }
+
+    const applied = await applyVerifyEtResult(inserted, res);
+    if (applied.status === 'failed') {
+      throw new HttpError(400, res.error || 'Could not confirm this transaction. Double-check the bank and reference.');
+    }
+
+    const userRow = (
+      await pool.query(
+        `SELECT onboarded_at, trial_started_at, subscription_expires_at, subscription_plan_name
+         FROM users WHERE id = $1`,
+        [req.user.id],
+      )
+    ).rows[0];
+    const policy: BillingPolicy = { trial_days: rt.trial_days, enforced: rt.enforced };
+
+    return {
+      tx_ref,
+      verification_id: res.verificationId,
+      paid: applied.paid,
+      pending: !applied.paid,
+      status: applied.status,
+      subscription: evaluateSubscriptionAccess(userRow ?? req.user, policy),
+    };
+  });
+
+  // Chapa hosted checkout initialization
   app.post('/api/billing/checkout', async (req, reply) => {
     const b = z.object({
       plan_id: z.string().uuid(),
@@ -185,6 +392,7 @@ export function registerBillingRoutes(app: FastifyInstance) {
     }).parse(req.body);
 
     const rt = await loadBillingRuntime();
+    if (!rt.chapa_enabled) throw new HttpError(400, 'Chapa checkout is currently disabled.');
     if (!rt.secret_key || !rt.public_key) {
       throw new HttpError(503, 'Chapa payment gateway is not configured yet. Contact support.');
     }
@@ -205,8 +413,8 @@ export function registerBillingRoutes(app: FastifyInstance) {
     const tx_ref = `ll-${randomUUID()}`;
 
     await pool.query(
-      `INSERT INTO payments (user_id, plan_id, plan_name, tx_ref, amount, currency, interval_unit, interval_count, status, customer_email)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9)`,
+      `INSERT INTO payments (user_id, plan_id, plan_name, tx_ref, provider, amount, currency, interval_unit, interval_count, status, customer_email)
+       VALUES ($1, $2, $3, $4, 'chapa', $5, $6, $7, $8, 'pending', $9)`,
       [req.user.id, plan.id, plan.name, tx_ref, plan.price, plan.currency, plan.interval_unit, plan.interval_count, b.email],
     );
 
@@ -258,6 +466,39 @@ export function registerBillingRoutes(app: FastifyInstance) {
       ...res,
       subscription: evaluateSubscriptionAccess(userRow ?? req.user, policy),
     };
+  });
+
+  // Verify.et asynchronous webhook
+  app.post('/api/webhooks/verify-et', async (req, reply) => {
+    const rt = await loadBillingRuntime();
+    const secret = rt.verify_et_webhook_secret || rt.verify_et_api_key;
+    const rawBody = typeof req.body === 'string' ? req.body : JSON.stringify(req.body ?? {});
+    const tsHeader = String(req.headers['x-webhook-timestamp'] ?? '');
+    const sigHeader = String(req.headers['x-webhook-signature'] ?? '');
+
+    if (!verifyVerifyEtWebhookSignature(rawBody, tsHeader, sigHeader, secret)) {
+      throw new HttpError(401, 'Invalid Verify.et webhook signature.');
+    }
+
+    const normalized = normalizeVerifyEtResponse(req.body, '');
+    const match = normalized.verificationId
+      ? (await pool.query(
+          `SELECT id, user_id, plan_name, tx_ref, chapa_ref, provider, bank, external_ref, amount, currency, interval_unit, interval_count, status
+           FROM payments WHERE chapa_ref = $1 LIMIT 1`,
+          [normalized.verificationId],
+        )).rows[0]
+      : normalized.reference
+        ? (await pool.query(
+            `SELECT id, user_id, plan_name, tx_ref, chapa_ref, provider, bank, external_ref, amount, currency, interval_unit, interval_count, status
+             FROM payments WHERE provider = 'verify_et' AND status = 'pending' AND lower(external_ref) = lower($1) LIMIT 1`,
+            [normalized.reference],
+          )).rows[0]
+        : null;
+
+    if (match && match.status !== 'paid') {
+      await applyVerifyEtResult(match as PaymentRecord, normalized).catch(() => undefined);
+    }
+    return reply.code(200).send({ ok: true });
   });
 
   // Chapa asynchronous payment webhook (verified via HMAC-SHA256 signature + Chapa verify API).

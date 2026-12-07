@@ -353,4 +353,21 @@ CREATE TABLE IF NOT EXISTS payments (
   created_at      timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS payments_user_idx ON payments (user_id, created_at DESC);
+
+-- Verify.et support + toggleable payment gateways (Verify.et and/or Chapa).
+ALTER TABLE billing_settings ADD COLUMN IF NOT EXISTS chapa_enabled boolean NOT NULL DEFAULT false;
+ALTER TABLE billing_settings ADD COLUMN IF NOT EXISTS verify_et_enabled boolean NOT NULL DEFAULT true;
+ALTER TABLE billing_settings ADD COLUMN IF NOT EXISTS verify_et_api_key_enc text;
+ALTER TABLE billing_settings ADD COLUMN IF NOT EXISTS verify_et_webhook_secret_enc text;
+ALTER TABLE billing_settings ADD COLUMN IF NOT EXISTS verify_et_telebirr text;
+ALTER TABLE billing_settings ADD COLUMN IF NOT EXISTS verify_et_cbe_account text;
+ALTER TABLE billing_settings ADD COLUMN IF NOT EXISTS verify_et_account_name text;
+ALTER TABLE billing_settings ADD COLUMN IF NOT EXISTS verify_et_instructions text;
+
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS provider text NOT NULL DEFAULT 'chapa';
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS bank text;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS external_ref text;
+CREATE UNIQUE INDEX IF NOT EXISTS payments_bank_ref_paid_idx
+  ON payments (lower(bank), lower(external_ref))
+  WHERE status = 'paid' AND bank IS NOT NULL AND external_ref IS NOT NULL;
 `;

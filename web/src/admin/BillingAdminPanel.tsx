@@ -4,6 +4,16 @@ import { adminApi, fmtDateTime, type AdminUser } from './adminApi';
 interface BillingSettingsState {
   trial_days: number;
   enforced: boolean;
+  verify_et_enabled: boolean;
+  verify_et_ready: boolean;
+  has_verify_et_api_key: boolean;
+  verify_et_api_key_masked: string;
+  has_verify_et_webhook_secret: boolean;
+  verify_et_telebirr: string;
+  verify_et_cbe_account: string;
+  verify_et_account_name: string;
+  verify_et_instructions: string;
+  chapa_enabled: boolean;
   chapa_mode: 'test' | 'live';
   chapa_public_key: string;
   has_secret_key: boolean;
@@ -31,6 +41,9 @@ interface SubPlan {
 
 interface PaymentRow {
   id: string;
+  provider?: 'verify_et' | 'chapa';
+  bank?: string | null;
+  external_ref?: string | null;
   user_name: string | null;
   username: string | null;
   plan_name: string;
@@ -60,9 +73,19 @@ export function BillingAdminPanel({ tick, actor }: { tick: number; actor: AdminU
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState(false);
 
-  // Gateway & Trial Settings inputs
+  // Trial & gateway fields
   const [trialDays, setTrialDays] = useState('14');
   const [enforced, setEnforced] = useState(true);
+
+  const [vetEnabled, setVetEnabled] = useState(true);
+  const [vetApiKey, setVetApiKey] = useState('');
+  const [vetHookSecret, setVetHookSecret] = useState('');
+  const [vetTelebirr, setVetTelebirr] = useState('');
+  const [vetCbe, setVetCbe] = useState('');
+  const [vetAccountName, setVetAccountName] = useState('');
+  const [vetInstructions, setVetInstructions] = useState('');
+
+  const [chapaEnabled, setChapaEnabled] = useState(false);
   const [mode, setMode] = useState<'test' | 'live'>('test');
   const [pubKey, setPubKey] = useState('');
   const [secKey, setSecKey] = useState('');
@@ -77,15 +100,33 @@ export function BillingAdminPanel({ tick, actor }: { tick: number; actor: AdminU
 
   const load = () => adminApi<BillingResponse>('/billing').then((res) => {
     setData(res);
-    setTrialDays(String(res.settings.trial_days));
-    setEnforced(res.settings.enforced);
-    setMode(res.settings.chapa_mode);
-    setPubKey(res.settings.chapa_public_key);
+    const s = res.settings;
+    setTrialDays(String(s.trial_days));
+    setEnforced(s.enforced);
+    setVetEnabled(s.verify_et_enabled);
+    setVetTelebirr(s.verify_et_telebirr ?? '');
+    setVetCbe(s.verify_et_cbe_account ?? '');
+    setVetAccountName(s.verify_et_account_name ?? '');
+    setVetInstructions(s.verify_et_instructions ?? '');
+    setChapaEnabled(s.chapa_enabled);
+    setMode(s.chapa_mode);
+    setPubKey(s.chapa_public_key);
   }).catch((e: Error) => setErr(e.message));
 
   useEffect(() => { void load(); }, [tick]);
 
-  async function saveSettings(e: React.FormEvent) {
+  async function toggleGateway(field: 'verify_et_enabled' | 'chapa_enabled', next: boolean) {
+    if (!canManage) return;
+    setBusy(true); setErr(''); setMsg('');
+    try {
+      await adminApi('/billing/settings', { method: 'PUT', body: { [field]: next } });
+      setMsg(`${field === 'verify_et_enabled' ? 'Verify.et' : 'Chapa'} ${next ? 'enabled' : 'disabled'}.`);
+      await load();
+    } catch (ex) { setErr((ex as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function savePolicyAndGateways(e: React.FormEvent) {
     e.preventDefault();
     const days = Math.round(Number(trialDays));
     if (!Number.isFinite(days) || days < 0 || days > 365) {
@@ -99,6 +140,14 @@ export function BillingAdminPanel({ tick, actor }: { tick: number; actor: AdminU
         body: {
           trial_days: days,
           enforced,
+          verify_et_enabled: vetEnabled,
+          ...(vetApiKey.trim() ? { verify_et_api_key: vetApiKey.trim() } : {}),
+          ...(vetHookSecret.trim() ? { verify_et_webhook_secret: vetHookSecret.trim() } : {}),
+          verify_et_telebirr: vetTelebirr.trim() || null,
+          verify_et_cbe_account: vetCbe.trim() || null,
+          verify_et_account_name: vetAccountName.trim() || null,
+          verify_et_instructions: vetInstructions.trim() || null,
+          chapa_enabled: chapaEnabled,
           chapa_mode: mode,
           chapa_public_key: pubKey.trim() || null,
           ...(secKey.trim() ? { chapa_secret_key: secKey.trim() } : {}),
@@ -106,8 +155,8 @@ export function BillingAdminPanel({ tick, actor }: { tick: number; actor: AdminU
           ...(hookSecret.trim() ? { chapa_webhook_secret: hookSecret.trim() } : {}),
         },
       });
-      setSecKey(''); setEncKey(''); setHookSecret('');
-      setMsg('Trial & Chapa gateway settings saved.');
+      setVetApiKey(''); setVetHookSecret(''); setSecKey(''); setEncKey(''); setHookSecret('');
+      setMsg('Trial policy and payment gateway settings saved.');
       await load();
     } catch (ex) { setErr((ex as Error).message); }
     finally { setBusy(false); }
@@ -174,16 +223,17 @@ export function BillingAdminPanel({ tick, actor }: { tick: number; actor: AdminU
     setBusy(true); setErr(''); setMsg('');
     try {
       const r = await adminApi<{ paid: boolean; status: string }>(`/billing/payments/${encodeURIComponent(txRef)}/verify`, { method: 'POST', body: {} });
-      setMsg(`Chapa status for ${txRef}: ${r.status}${r.paid ? ' (subscription activated)' : ''}`);
+      setMsg(`Verification status for ${txRef}: ${r.status}${r.paid ? ' (subscription activated)' : ''}`);
       await load();
     } catch (ex) { setErr((ex as Error).message); }
     finally { setBusy(false); }
   }
 
-  if (!data) return err ? <p className="adm-notice err">{err}</p> : <p className="adm-muted">Loading billing & Chapa settings…</p>;
+  if (!data) return err ? <p className="adm-notice err">{err}</p> : <p className="adm-muted">Loading billing settings…</p>;
 
   const s = data.settings;
-  const webhookUrl = `${window.location.origin}/api/webhooks/chapa`;
+  const chapaWebhookUrl = `${window.location.origin}/api/webhooks/chapa`;
+  const vetWebhookUrl = `${window.location.origin}/api/webhooks/verify-et`;
 
   return (
     <>
@@ -196,23 +246,132 @@ export function BillingAdminPanel({ tick, actor }: { tick: number; actor: AdminU
         <div className="adm-kpi"><strong>{data.metrics.paid_subscribers}</strong><span>Active paid subscribers</span></div>
         <div className="adm-kpi"><strong>{s.trial_days} days</strong><span>New-user free trial</span></div>
         <div className="adm-kpi">
-          <strong><span className={`adm-badge ${s.chapa_ready ? 'ok' : 'warn'}`}>{s.chapa_ready ? `Chapa (${s.chapa_mode})` : 'Keys missing'}</span></strong>
-          <span>Payment gateway status</span>
+          <strong>
+            <span className={`adm-badge ${s.verify_et_enabled && s.verify_et_ready ? 'ok' : s.verify_et_enabled ? 'warn' : ''}`}>
+              {s.verify_et_enabled ? (s.verify_et_ready ? 'Verify.et On' : 'Verify.et No Key') : 'Verify.et Off'}
+            </span>
+          </strong>
+          <span>Verify.et status</span>
+        </div>
+        <div className="adm-kpi">
+          <strong>
+            <span className={`adm-badge ${s.chapa_enabled && s.chapa_ready ? 'ok' : s.chapa_enabled ? 'warn' : ''}`}>
+              {s.chapa_enabled ? (s.chapa_ready ? `Chapa On (${s.chapa_mode})` : 'Chapa No Keys') : 'Chapa Off'}
+            </span>
+          </strong>
+          <span>Chapa status</span>
         </div>
       </div>
 
-      <div className="adm-two">
-        <form className="adm-card" onSubmit={saveSettings}>
-          <div className="adm-toolbar" style={{ marginBottom: 12 }}>
-            <h3 style={{ margin: 0 }}>Trial Policy & Chapa Keys</h3>
-            <span className={`adm-badge ${s.chapa_ready ? 'ok' : 'warn'}`}>{s.chapa_ready ? 'Ready' : 'Needs Public + Secret Key'}</span>
+      <form onSubmit={savePolicyAndGateways} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div className="adm-card">
+          <div className="adm-toolbar" style={{ marginBottom: 10 }}>
+            <h3 style={{ margin: 0 }}>Trial Policy & Active Payment Gateways</h3>
+            {canManage && <button className="adm-btn adm-btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Save All Billing Settings'}</button>}
           </div>
-
           <div className="adm-two">
-            <label className="adm-field">
-              <span>Free trial duration (days)</span>
+            <label className="adm-field" style={{ marginBottom: 0 }}>
+              <span>Free trial duration for new users (days)</span>
               <input className="adm-input" type="number" min={0} max={365} disabled={!canManage} value={trialDays} onChange={(e) => setTrialDays(e.target.value)} />
             </label>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingTop: 18 }}>
+              <input id="enf-chk" type="checkbox" disabled={!canManage} checked={enforced} onChange={(e) => setEnforced(e.target.checked)} />
+              <label htmlFor="enf-chk">Require subscription after trial expires (paywall)</label>
+            </div>
+          </div>
+        </div>
+
+        <div className="adm-two">
+          <div className="adm-card" style={vetEnabled ? { borderColor: 'var(--accent)' } : undefined}>
+            <div className="adm-toolbar" style={{ marginBottom: 12 }}>
+              <div>
+                <h3 style={{ margin: 0 }}>Verify.et (Telebirr, CBE & Banks)</h3>
+                <span className="adm-muted" style={{ fontSize: 12.5 }}>Instant transfer verification — no business license needed</span>
+              </div>
+              {canManage ? (
+                <button
+                  type="button"
+                  className={`adm-btn ${s.verify_et_enabled ? 'adm-btn-soft' : 'adm-btn-ghost'}`}
+                  disabled={busy}
+                  onClick={() => toggleGateway('verify_et_enabled', !s.verify_et_enabled)}
+                >
+                  {s.verify_et_enabled ? 'Enabled ✓' : 'Disabled (Enable)'}
+                </button>
+              ) : (
+                <span className={`adm-badge ${s.verify_et_enabled ? 'ok' : ''}`}>{s.verify_et_enabled ? 'Enabled' : 'Disabled'}</span>
+              )}
+            </div>
+
+            <label className="adm-field">
+              <span>Verify.et API Key {s.has_verify_et_api_key && <span className="adm-badge ok">Saved: {s.verify_et_api_key_masked}</span>}</span>
+              <input
+                className="adm-input adm-mono"
+                type="password"
+                disabled={!canManage}
+                placeholder={s.has_verify_et_api_key ? 'Leave blank to keep saved key' : 'VERIFY_BANK_ET_...'}
+                value={vetApiKey}
+                onChange={(e) => setVetApiKey(e.target.value)}
+              />
+            </label>
+
+            <label className="adm-field">
+              <span>Webhook Secret (optional) {s.has_verify_et_webhook_secret && <span className="adm-badge">Saved</span>}</span>
+              <input
+                className="adm-input adm-mono"
+                type="password"
+                disabled={!canManage}
+                placeholder="whsec_..."
+                value={vetHookSecret}
+                onChange={(e) => setVetHookSecret(e.target.value)}
+              />
+            </label>
+
+            <div className="adm-two">
+              <label className="adm-field">
+                <span>Receiving Telebirr Phone / ID</span>
+                <input className="adm-input" disabled={!canManage} placeholder="e.g. 0911223344" value={vetTelebirr} onChange={(e) => setVetTelebirr(e.target.value)} />
+              </label>
+              <label className="adm-field">
+                <span>Receiving CBE Account (13 digits)</span>
+                <input className="adm-input" disabled={!canManage} placeholder="e.g. 1000123456789" value={vetCbe} onChange={(e) => setVetCbe(e.target.value)} />
+              </label>
+            </div>
+
+            <label className="adm-field">
+              <span>Account Holder Name</span>
+              <input className="adm-input" disabled={!canManage} placeholder="Shown to customer so they verify recipient" value={vetAccountName} onChange={(e) => setVetAccountName(e.target.value)} />
+            </label>
+
+            <label className="adm-field">
+              <span>Transfer Instructions (optional)</span>
+              <input className="adm-input" disabled={!canManage} placeholder="e.g. Transfer the plan amount and paste your receipt reference below" value={vetInstructions} onChange={(e) => setVetInstructions(e.target.value)} />
+            </label>
+
+            <p className="adm-muted" style={{ fontSize: 12, marginBottom: 0 }}>
+              Webhook URL: <code className="adm-mono">{vetWebhookUrl}</code>
+            </p>
+          </div>
+
+          <div className="adm-card" style={chapaEnabled ? { borderColor: 'var(--accent)' } : undefined}>
+            <div className="adm-toolbar" style={{ marginBottom: 12 }}>
+              <div>
+                <h3 style={{ margin: 0 }}>Chapa Gateway</h3>
+                <span className="adm-muted" style={{ fontSize: 12.5 }}>Hosted checkout (requires verified business docs for live)</span>
+              </div>
+              {canManage ? (
+                <button
+                  type="button"
+                  className={`adm-btn ${s.chapa_enabled ? 'adm-btn-soft' : 'adm-btn-ghost'}`}
+                  disabled={busy}
+                  onClick={() => toggleGateway('chapa_enabled', !s.chapa_enabled)}
+                >
+                  {s.chapa_enabled ? 'Enabled ✓' : 'Disabled (Enable)'}
+                </button>
+              ) : (
+                <span className={`adm-badge ${s.chapa_enabled ? 'ok' : ''}`}>{s.chapa_enabled ? 'Enabled' : 'Disabled'}</span>
+              )}
+            </div>
+
             <label className="adm-field">
               <span>Chapa environment</span>
               <select className="adm-select" disabled={!canManage} value={mode} onChange={(e) => setMode(e.target.value as 'test' | 'live')}>
@@ -220,119 +379,112 @@ export function BillingAdminPanel({ tick, actor }: { tick: number; actor: AdminU
                 <option value="live">Live / Production</option>
               </select>
             </label>
+
+            <label className="adm-field">
+              <span>Chapa Public Key</span>
+              <input className="adm-input adm-mono" disabled={!canManage} placeholder="CHAPUBK_TEST-..." value={pubKey} onChange={(e) => setPubKey(e.target.value)} />
+            </label>
+
+            <label className="adm-field">
+              <span>Chapa Secret Key {s.has_secret_key && <span className="adm-badge ok">Saved: {s.secret_key_masked}</span>}</span>
+              <input
+                className="adm-input adm-mono"
+                type="password"
+                disabled={!canManage}
+                placeholder={s.has_secret_key ? 'Leave blank to keep existing key' : 'CHASECK_TEST-...'}
+                value={secKey}
+                onChange={(e) => setSecKey(e.target.value)}
+              />
+            </label>
+
+            <label className="adm-field">
+              <span>Chapa Encryption Key {s.has_encryption_key && <span className="adm-badge ok">Saved: {s.encryption_key_masked}</span>}</span>
+              <input
+                className="adm-input adm-mono"
+                type="password"
+                disabled={!canManage}
+                placeholder={s.has_encryption_key ? 'Leave blank to keep existing key' : 'Chapa encryption key'}
+                value={encKey}
+                onChange={(e) => setEncKey(e.target.value)}
+              />
+            </label>
+
+            <label className="adm-field">
+              <span>Chapa Webhook Secret Hash {s.has_webhook_secret && <span className="adm-badge">Saved</span>}</span>
+              <input
+                className="adm-input adm-mono"
+                type="password"
+                disabled={!canManage}
+                placeholder="Defaults to Secret Key verification if omitted"
+                value={hookSecret}
+                onChange={(e) => setHookSecret(e.target.value)}
+              />
+            </label>
+
+            <p className="adm-muted" style={{ fontSize: 12, marginBottom: 0 }}>
+              Webhook URL: <code className="adm-mono">{chapaWebhookUrl}</code>
+            </p>
           </div>
+        </div>
+      </form>
 
-          <label style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14, cursor: canManage ? 'pointer' : 'default' }}>
-            <input type="checkbox" disabled={!canManage} checked={enforced} onChange={(e) => setEnforced(e.target.checked)} />
-            <span>Require active subscription once the free trial expires</span>
-          </label>
-
-          <label className="adm-field">
-            <span>Chapa Public Key</span>
-            <input className="adm-input adm-mono" disabled={!canManage} placeholder="CHAPUBK_TEST-..." value={pubKey} onChange={(e) => setPubKey(e.target.value)} />
-          </label>
-
-          <label className="adm-field">
-            <span>Chapa Secret Key {s.has_secret_key && <span className="adm-badge ok">Saved: {s.secret_key_masked}</span>}</span>
-            <input
-              className="adm-input adm-mono"
-              type="password"
-              disabled={!canManage}
-              placeholder={s.has_secret_key ? 'Leave blank to keep existing secret key' : 'CHASECK_TEST-...'}
-              value={secKey}
-              onChange={(e) => setSecKey(e.target.value)}
-            />
-          </label>
-
-          <label className="adm-field">
-            <span>Chapa Encryption Key {s.has_encryption_key && <span className="adm-badge ok">Saved: {s.encryption_key_masked}</span>}</span>
-            <input
-              className="adm-input adm-mono"
-              type="password"
-              disabled={!canManage}
-              placeholder={s.has_encryption_key ? 'Leave blank to keep existing encryption key' : 'Paste Chapa encryption key'}
-              value={encKey}
-              onChange={(e) => setEncKey(e.target.value)}
-            />
-          </label>
-
-          <label className="adm-field">
-            <span>Webhook Secret Hash (optional) {s.has_webhook_secret && <span className="adm-badge">Custom hash saved</span>}</span>
-            <input
-              className="adm-input adm-mono"
-              type="password"
-              disabled={!canManage}
-              placeholder="Defaults to Secret Key verification if omitted"
-              value={hookSecret}
-              onChange={(e) => setHookSecret(e.target.value)}
-            />
-          </label>
-
-          <p className="adm-muted" style={{ fontSize: 12.5 }}>
-            Chapa Dashboard Webhook URL: <code className="adm-mono">{webhookUrl}</code>
-          </p>
-
-          {canManage && <button className="adm-btn adm-btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Save Billing & Chapa Settings'}</button>}
-        </form>
-
-        <div className="adm-card">
-          <div className="adm-toolbar" style={{ marginBottom: 12 }}>
-            <h3 style={{ margin: 0 }}>Subscription Plans ({data.plans.length})</h3>
-            {canManage && (
-              <button
-                className="adm-btn adm-btn-primary"
-                onClick={() => setEditing({
-                  name: '', description: '', price: '299', currency: 'ETB',
-                  interval_unit: 'month', interval_count: '1', badge: '', featuresText: '', active: true, sort_order: String(data.plans.length + 1),
-                })}
-              >
-                + New plan
-              </button>
-            )}
-          </div>
-
-          {data.plans.length === 0 ? <p className="adm-muted">No plans created yet.</p> : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {data.plans.map((p) => (
-                <div key={p.id} style={{ border: '1px solid var(--line)', borderRadius: 12, padding: 14 }}>
-                  <div className="adm-toolbar">
-                    <div>
-                      <strong>{p.name}</strong>
-                      {p.badge && <span className="adm-badge accent" style={{ marginLeft: 8 }}>{p.badge}</span>}
-                      <span className={`adm-badge ${p.active ? 'ok' : 'warn'}`} style={{ marginLeft: 6 }}>{p.active ? 'Active' : 'Hidden'}</span>
-                    </div>
-                    <strong style={{ fontSize: 17 }}>{Number(p.price).toLocaleString()} {p.currency} <span className="adm-muted" style={{ fontSize: 12.5 }}>{fmtInterval(p.interval_count, p.interval_unit)}</span></strong>
-                  </div>
-                  {p.description && <p className="adm-muted" style={{ margin: '6px 0' }}>{p.description}</p>}
-                  {canManage && (
-                    <div className="adm-actions" style={{ marginTop: 8 }}>
-                      <button
-                        className="adm-btn adm-btn-ghost"
-                        onClick={() => setEditing({
-                          id: p.id, name: p.name, description: p.description ?? '', price: String(p.price),
-                          currency: p.currency, interval_unit: p.interval_unit, interval_count: String(p.interval_count),
-                          badge: p.badge ?? '', featuresText: p.features.join('\n'), active: p.active, sort_order: String(p.sort_order),
-                        })}
-                      >
-                        Edit
-                      </button>
-                      <button className="adm-btn adm-btn-soft" onClick={() => togglePlanActive(p)}>{p.active ? 'Disable' : 'Enable'}</button>
-                      <button className="adm-btn adm-btn-danger" onClick={() => deletePlan(p)}>Delete</button>
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
+      <div className="adm-card">
+        <div className="adm-toolbar" style={{ marginBottom: 12 }}>
+          <h3 style={{ margin: 0 }}>Subscription Plans ({data.plans.length})</h3>
+          {canManage && (
+            <button
+              className="adm-btn adm-btn-primary"
+              onClick={() => setEditing({
+                name: '', description: '', price: '299', currency: 'ETB',
+                interval_unit: 'month', interval_count: '1', badge: '', featuresText: '', active: true, sort_order: String(data.plans.length + 1),
+              })}
+            >
+              + New plan
+            </button>
           )}
         </div>
+
+        {data.plans.length === 0 ? <p className="adm-muted">No plans created yet.</p> : (
+          <div className="adm-two">
+            {data.plans.map((p) => (
+              <div key={p.id} style={{ border: '1px solid var(--line)', borderRadius: 12, padding: 14 }}>
+                <div className="adm-toolbar">
+                  <div>
+                    <strong>{p.name}</strong>
+                    {p.badge && <span className="adm-badge accent" style={{ marginLeft: 8 }}>{p.badge}</span>}
+                    <span className={`adm-badge ${p.active ? 'ok' : 'warn'}`} style={{ marginLeft: 6 }}>{p.active ? 'Active' : 'Hidden'}</span>
+                  </div>
+                  <strong style={{ fontSize: 17 }}>{Number(p.price).toLocaleString()} {p.currency} <span className="adm-muted" style={{ fontSize: 12.5 }}>{fmtInterval(p.interval_count, p.interval_unit)}</span></strong>
+                </div>
+                {p.description && <p className="adm-muted" style={{ margin: '6px 0' }}>{p.description}</p>}
+                {canManage && (
+                  <div className="adm-actions" style={{ marginTop: 8 }}>
+                    <button
+                      className="adm-btn adm-btn-ghost"
+                      onClick={() => setEditing({
+                        id: p.id, name: p.name, description: p.description ?? '', price: String(p.price),
+                        currency: p.currency, interval_unit: p.interval_unit, interval_count: String(p.interval_count),
+                        badge: p.badge ?? '', featuresText: p.features.join('\n'), active: p.active, sort_order: String(p.sort_order),
+                      })}
+                    >
+                      Edit
+                    </button>
+                    <button className="adm-btn adm-btn-soft" onClick={() => togglePlanActive(p)}>{p.active ? 'Disable' : 'Enable'}</button>
+                    <button className="adm-btn adm-btn-danger" onClick={() => deletePlan(p)}>Delete</button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="adm-card">
-        <h3>Recent Chapa Transactions ({data.payments.length})</h3>
+        <h3>Recent Transactions ({data.payments.length})</h3>
         {data.payments.length === 0 ? <p className="adm-muted">No checkout attempts recorded yet.</p> : (
           <div className="adm-table-wrap">
             <table className="adm-table">
-              <thead><tr><th>Customer</th><th>Plan</th><th>Amount</th><th>Status</th><th>tx_ref</th><th>Date</th><th /></tr></thead>
+              <thead><tr><th>Customer</th><th>Plan</th><th>Gateway / Bank</th><th>Amount</th><th>Status</th><th>Reference</th><th>Date</th><th /></tr></thead>
               <tbody>
                 {data.payments.map((pay) => (
                   <tr key={pay.id}>
@@ -341,13 +493,16 @@ export function BillingAdminPanel({ tick, actor }: { tick: number; actor: AdminU
                       {pay.username && <div className="adm-muted">@{pay.username}</div>}
                     </td>
                     <td>{pay.plan_name}</td>
+                    <td>
+                      <span className="adm-badge">{pay.provider === 'verify_et' ? `Verify.et${pay.bank ? ` (${pay.bank})` : ''}` : 'Chapa'}</span>
+                    </td>
                     <td><strong>{Number(pay.amount).toLocaleString()} {pay.currency}</strong></td>
                     <td>
                       <span className={`adm-badge ${pay.status === 'paid' ? 'ok' : pay.status === 'failed' ? 'danger' : 'warn'}`}>
                         {pay.status}
                       </span>
                     </td>
-                    <td className="adm-mono">{pay.tx_ref}</td>
+                    <td className="adm-mono">{pay.external_ref || pay.tx_ref}</td>
                     <td style={{ whiteSpace: 'nowrap' }}>{fmtDateTime(pay.verified_at || pay.created_at)}</td>
                     <td>
                       {canManage && pay.status === 'pending' && (
