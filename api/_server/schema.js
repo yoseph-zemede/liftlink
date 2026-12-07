@@ -379,4 +379,7 @@ ALTER TABLE payments ADD COLUMN IF NOT EXISTS failure_reason text;
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS review_note text;
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS reviewed_by uuid REFERENCES admin_users(id) ON DELETE SET NULL;
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS reviewed_at timestamptz;
+
+-- Per-bank/wallet account numbers & distinct holder names for Verify.et.
+ALTER TABLE billing_settings ADD COLUMN IF NOT EXISTS verify_et_accounts jsonb NOT NULL DEFAULT '[]';
 `;

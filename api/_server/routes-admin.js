@@ -7,6 +7,7 @@ import { encryptSecret } from "./chapa.js";
 import { categoryFor, mediaKind, mediaUrl, parseYouTubeId } from "./exercise-import.js";
 import { grantSubscriptionInTx, loadBillingRuntime, sanitizeBillingSettings, verifyAndFulfillPayment } from "./routes-billing.js";
 import { computeExtendedExpiry, evaluateSubscriptionAccess } from "./subscription.js";
+import { resolveVerifyEtAccounts, VERIFY_ET_BANKS } from "./verify-et.js";
 const uuid = z.string().uuid();
 const likeEscape = (s) => s.replace(/[\\%_]/g, '\\$&');
 const emailSchema = z.string().trim().toLowerCase().email().max(120);
@@ -444,6 +445,7 @@ export function registerAdminRoutes(app) {
     });
     app.put('/api/admin/billing/settings', async (req) => {
         const admin = await requireAdmin(req, 'manage_billing');
+        const vetBankIds = VERIFY_ET_BANKS.map((x) => x.id);
         const b = z.object({
             trial_days: z.number().int().min(0).max(365).optional(),
             enforced: z.boolean().optional(),
@@ -454,6 +456,12 @@ export function registerAdminRoutes(app) {
             verify_et_cbe_account: z.string().trim().max(40).nullish(),
             verify_et_account_name: z.string().trim().max(80).nullish(),
             verify_et_instructions: z.string().trim().max(400).nullish(),
+            verify_et_accounts: z.array(z.object({
+                bank: z.enum(vetBankIds),
+                enabled: z.boolean(),
+                account_number: z.string().trim().max(80),
+                account_name: z.string().trim().max(80),
+            })).max(10).optional(),
             chapa_enabled: z.boolean().optional(),
             chapa_mode: z.enum(['test', 'live']).optional(),
             chapa_public_key: z.string().trim().max(200).nullish(),
@@ -466,6 +474,7 @@ export function registerAdminRoutes(app) {
         const encHook = b.chapa_webhook_secret ? encryptSecret(b.chapa_webhook_secret, secret) : null;
         const encVetKey = b.verify_et_api_key ? encryptSecret(b.verify_et_api_key, secret) : null;
         const encVetHook = b.verify_et_webhook_secret ? encryptSecret(b.verify_et_webhook_secret, secret) : null;
+        const normalizedAccounts = b.verify_et_accounts !== undefined ? resolveVerifyEtAccounts(b.verify_et_accounts) : null;
         await pool.query(`INSERT INTO billing_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING`);
         await pool.query(`UPDATE billing_settings SET
          trial_days = COALESCE($1, trial_days),
@@ -477,12 +486,13 @@ export function registerAdminRoutes(app) {
          verify_et_cbe_account = CASE WHEN $8 THEN $9 ELSE verify_et_cbe_account END,
          verify_et_account_name = CASE WHEN $10 THEN $11 ELSE verify_et_account_name END,
          verify_et_instructions = CASE WHEN $12 THEN $13 ELSE verify_et_instructions END,
-         chapa_enabled = COALESCE($14, chapa_enabled),
-         chapa_mode = COALESCE($15, chapa_mode),
-         chapa_public_key = CASE WHEN $16 THEN $17 ELSE chapa_public_key END,
-         chapa_secret_enc = COALESCE($18, chapa_secret_enc),
-         chapa_encryption_enc = COALESCE($19, chapa_encryption_enc),
-         chapa_webhook_secret_enc = COALESCE($20, chapa_webhook_secret_enc),
+         verify_et_accounts = CASE WHEN $14 THEN $15::jsonb ELSE verify_et_accounts END,
+         chapa_enabled = COALESCE($16, chapa_enabled),
+         chapa_mode = COALESCE($17, chapa_mode),
+         chapa_public_key = CASE WHEN $18 THEN $19 ELSE chapa_public_key END,
+         chapa_secret_enc = COALESCE($20, chapa_secret_enc),
+         chapa_encryption_enc = COALESCE($21, chapa_encryption_enc),
+         chapa_webhook_secret_enc = COALESCE($22, chapa_webhook_secret_enc),
          updated_at = now()
        WHERE id = 1`, [
             b.trial_days ?? null,
@@ -494,6 +504,7 @@ export function registerAdminRoutes(app) {
             b.verify_et_cbe_account !== undefined, b.verify_et_cbe_account || null,
             b.verify_et_account_name !== undefined, b.verify_et_account_name || null,
             b.verify_et_instructions !== undefined, b.verify_et_instructions || null,
+            normalizedAccounts !== null, JSON.stringify(normalizedAccounts ?? []),
             b.chapa_enabled ?? null,
             b.chapa_mode ?? null,
             b.chapa_public_key !== undefined, b.chapa_public_key || null,

@@ -730,6 +730,7 @@ test('API routes: DELETE with content-type application/json and empty body works
     verify_et_cbe_account: null as string | null,
     verify_et_account_name: null as string | null,
     verify_et_instructions: null as string | null,
+    verify_et_accounts: [] as unknown[],
     chapa_enabled: false,
     chapa_mode: 'test',
     chapa_public_key: '',
@@ -979,12 +980,13 @@ test('API routes: DELETE with content-type application/json and empty body works
       if (params[7]) billingRow.verify_et_cbe_account = params[8] == null ? null : String(params[8]);
       if (params[9]) billingRow.verify_et_account_name = params[10] == null ? null : String(params[10]);
       if (params[11]) billingRow.verify_et_instructions = params[12] == null ? null : String(params[12]);
-      if (params[13] != null) billingRow.chapa_enabled = Boolean(params[13]);
-      if (params[14] != null) billingRow.chapa_mode = String(params[14]);
-      if (params[15]) billingRow.chapa_public_key = String(params[16] ?? '');
-      if (params[17] != null) billingRow.chapa_secret_enc = String(params[17]);
-      if (params[18] != null) billingRow.chapa_encryption_enc = String(params[18]);
-      if (params[19] != null) billingRow.chapa_webhook_secret_enc = String(params[19]);
+      if (params[13]) billingRow.verify_et_accounts = JSON.parse(String(params[14] ?? '[]'));
+      if (params[15] != null) billingRow.chapa_enabled = Boolean(params[15]);
+      if (params[16] != null) billingRow.chapa_mode = String(params[16]);
+      if (params[17]) billingRow.chapa_public_key = String(params[18] ?? '');
+      if (params[19] != null) billingRow.chapa_secret_enc = String(params[19]);
+      if (params[20] != null) billingRow.chapa_encryption_enc = String(params[20]);
+      if (params[21] != null) billingRow.chapa_webhook_secret_enc = String(params[21]);
       return { rows: [], rowCount: 1 };
     }
     if (sql.startsWith('INSERT INTO subscription_plans')) {
@@ -1332,8 +1334,11 @@ test('API routes: DELETE with content-type application/json and empty body works
       enforced: true,
       verify_et_enabled: true,
       verify_et_api_key: 'VERIFY_BANK_ET_demo_key_9988',
-      verify_et_telebirr: '0911223344',
-      verify_et_cbe_account: '1000123456789',
+      verify_et_accounts: [
+        { bank: 'telebirr', enabled: true, account_number: '0911223344', account_name: 'Abebe T. Wallet' },
+        { bank: 'cbe', enabled: true, account_number: '1000123456789', account_name: 'Abebe Bekele Kebede' },
+        { bank: 'boa', enabled: false, account_number: '', account_name: '' },
+      ],
       chapa_enabled: true,
       chapa_mode: 'test',
       chapa_public_key: 'CHAPUBK_TEST-demo123456',
@@ -1372,6 +1377,18 @@ test('API routes: DELETE with content-type application/json and empty body works
   assert.equal(plansForExpired.statusCode, 200);
   assert.equal(plansForExpired.json().providers.verify_et.enabled, true);
   assert.equal(plansForExpired.json().providers.verify_et.ready, true);
+  assert.deepEqual(
+    plansForExpired.json().providers.verify_et.banks.map((b: { id: string; account_name: string }) => ({ id: b.id, account_name: b.account_name })),
+    [
+      { id: 'telebirr', account_name: 'Abebe T. Wallet' },
+      { id: 'cbe', account_name: 'Abebe Bekele Kebede' },
+    ],
+  );
+  const disabledBankAttempt = await app.inject({
+    method: 'POST', url: '/api/billing/verify-et', headers: expiredHeaders,
+    payload: { plan_id: ROUTINE_ID, bank: 'boa', reference: 'FT99887766' },
+  });
+  assert.equal(disabledBankAttempt.statusCode, 400);
   assert.equal(plansForExpired.json().providers.chapa.enabled, true);
   assert.equal(plansForExpired.json().chapa_ready, true);
   assert.equal(plansForExpired.json().plans.length, 1);
@@ -1680,9 +1697,32 @@ test('chapa helpers: AES-GCM key encryption, webhook signature verification, and
   assert.ok(encrypted3des.length > 0);
 });
 
-import { buildVerifyEtPayload, normalizeVerifyEtResponse, verifyVerifyEtWebhookSignature } from './verify-et.ts';
+import {
+  activeVerifyEtOptions,
+  buildVerifyEtPayload,
+  normalizeVerifyEtResponse,
+  resolveVerifyEtAccounts,
+  verifyVerifyEtWebhookSignature,
+} from './verify-et.ts';
 
-test('verify.et helpers: Telebirr/CBE payload mapping, HMAC webhook verification and response normalization', () => {
+test('verify.et helpers: Telebirr/CBE payload mapping, per-bank accounts, HMAC webhook verification and response normalization', () => {
+  const configured = resolveVerifyEtAccounts([
+    { bank: 'telebirr', enabled: true, account_number: '0911223344', account_name: 'Abebe T.' },
+    { bank: 'cbe', enabled: true, account_number: '1000123456789', account_name: 'Abebe Kebede' },
+    { bank: 'awash', enabled: false, account_number: '0130000', account_name: 'Unused' },
+  ]);
+  const activeOpts = activeVerifyEtOptions(configured);
+  assert.deepEqual(activeOpts.map((o) => [o.id, o.account_name, o.account_number]), [
+    ['telebirr', 'Abebe T.', '0911223344'],
+    ['cbe', 'Abebe Kebede', '1000123456789'],
+  ]);
+  const legacyOpts = activeVerifyEtOptions(resolveVerifyEtAccounts([], {
+    telebirr: '0911000111', cbe: '1000999888777', accountName: 'Legacy Owner',
+  }));
+  assert.deepEqual(legacyOpts.map((o) => [o.id, o.account_name]), [
+    ['telebirr', 'Legacy Owner'],
+    ['cbe', 'Legacy Owner'],
+  ]);
   assert.deepEqual(buildVerifyEtPayload({ bank: 'telebirr', reference: ' CE2513001 ' }), {
     bank: 'telebirr', transactionNumber: 'CE2513001',
   });

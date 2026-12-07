@@ -8,6 +8,52 @@ export const VERIFY_ET_BANKS = [
     { id: 'dashen', label: 'Dashen Bank', hint: 'Enter your Dashen transaction reference' },
     { id: 'mpesa', label: 'M-Pesa Ethiopia', hint: 'Enter your M-Pesa transaction code' },
 ];
+const VALID_BANK_IDS = new Set(VERIFY_ET_BANKS.map((b) => b.id));
+/**
+ * Normalizes per-bank Verify.et receiving accounts (supports legacy single-name columns seamlessly).
+ */
+export function resolveVerifyEtAccounts(rawAccounts, legacy) {
+    const byBank = new Map();
+    if (Array.isArray(rawAccounts)) {
+        for (const item of rawAccounts) {
+            if (!item || typeof item !== 'object')
+                continue;
+            const o = item;
+            const bank = o.bank;
+            if (!VALID_BANK_IDS.has(bank))
+                continue;
+            const num = typeof o.account_number === 'string' ? o.account_number.trim() : '';
+            const name = typeof o.account_name === 'string' ? o.account_name.trim() : '';
+            const enabled = typeof o.enabled === 'boolean' ? o.enabled : Boolean(num);
+            byBank.set(bank, { bank, enabled, account_number: num, account_name: name });
+        }
+    }
+    if (byBank.size === 0 && legacy) {
+        const sharedName = legacy.accountName?.trim() ?? '';
+        const tb = legacy.telebirr?.trim() ?? '';
+        const cbe = legacy.cbe?.trim() ?? '';
+        if (tb)
+            byBank.set('telebirr', { bank: 'telebirr', enabled: true, account_number: tb, account_name: sharedName });
+        if (cbe)
+            byBank.set('cbe', { bank: 'cbe', enabled: true, account_number: cbe, account_name: sharedName });
+    }
+    return VERIFY_ET_BANKS.map((meta) => (byBank.get(meta.id) ?? { bank: meta.id, enabled: false, account_number: '', account_name: '' }));
+}
+export function activeVerifyEtOptions(accounts) {
+    const metaMap = new Map(VERIFY_ET_BANKS.map((m) => [m.id, m]));
+    return accounts
+        .filter((a) => a.enabled && a.account_number.trim().length > 0)
+        .map((a) => {
+        const m = metaMap.get(a.bank);
+        return {
+            id: a.bank,
+            label: m.label,
+            hint: m.hint,
+            account_number: a.account_number.trim(),
+            account_name: a.account_name.trim(),
+        };
+    });
+}
 export function buildVerifyEtPayload(input) {
     const ref = input.reference.trim();
     if (input.bank === 'telebirr') {

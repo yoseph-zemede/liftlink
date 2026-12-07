@@ -12,8 +12,9 @@ import {
   computeExtendedExpiry, evaluateSubscriptionAccess, type BillingPolicy, type IntervalUnit,
 } from './subscription.ts';
 import {
-  normalizeVerifyEtResponse, pollVerifyEtVerification, submitVerifyEtVerification, VERIFY_ET_BANKS,
-  verifyVerifyEtWebhookSignature, type VerifyEtBank, type VerifyEtResult,
+  activeVerifyEtOptions, normalizeVerifyEtResponse, pollVerifyEtVerification, resolveVerifyEtAccounts,
+  submitVerifyEtVerification, VERIFY_ET_BANKS, verifyVerifyEtWebhookSignature,
+  type VerifyEtAccountConfig, type VerifyEtBank, type VerifyEtResult,
 } from './verify-et.ts';
 
 export interface BillingRuntime {
@@ -26,6 +27,7 @@ export interface BillingRuntime {
   verify_et_cbe_account: string;
   verify_et_account_name: string;
   verify_et_instructions: string;
+  verify_et_accounts: VerifyEtAccountConfig[];
   verify_et_ready: boolean;
   chapa_enabled: boolean;
   chapa_mode: 'test' | 'live';
@@ -43,7 +45,8 @@ export async function loadBillingRuntime(): Promise<BillingRuntime> {
       `SELECT trial_days, enforced, chapa_enabled, verify_et_enabled,
               chapa_mode, chapa_public_key, chapa_secret_enc, chapa_encryption_enc, chapa_webhook_secret_enc,
               verify_et_api_key_enc, verify_et_webhook_secret_enc,
-              verify_et_telebirr, verify_et_cbe_account, verify_et_account_name, verify_et_instructions
+              verify_et_telebirr, verify_et_cbe_account, verify_et_account_name, verify_et_instructions,
+              verify_et_accounts
        FROM billing_settings WHERE id = 1`,
     )
     .catch(() => ({ rows: [] as Record<string, unknown>[] }));
@@ -56,9 +59,16 @@ export async function loadBillingRuntime(): Promise<BillingRuntime> {
   const verify_et_api_key = decryptSecret(row?.verify_et_api_key_enc as string | undefined, secretSeed) || config.verifyEtApiKey;
   const verify_et_webhook_secret = decryptSecret(row?.verify_et_webhook_secret_enc as string | undefined, secretSeed) || config.verifyEtWebhookSecret;
   const verify_et_telebirr = typeof row?.verify_et_telebirr === 'string' ? row.verify_et_telebirr : '';
-  const verify_et_cbe_account = typeof row?.verify_et_cbe_account === 'string' ? row.verify_et_cbe_account : '';
+  const legacyCbe = typeof row?.verify_et_cbe_account === 'string' ? row.verify_et_cbe_account : '';
   const verify_et_account_name = typeof row?.verify_et_account_name === 'string' ? row.verify_et_account_name : '';
   const verify_et_instructions = typeof row?.verify_et_instructions === 'string' ? row.verify_et_instructions : '';
+  const verify_et_accounts = resolveVerifyEtAccounts(row?.verify_et_accounts, {
+    telebirr: verify_et_telebirr,
+    cbe: legacyCbe,
+    accountName: verify_et_account_name,
+  });
+  const cbeFromList = verify_et_accounts.find((a) => a.bank === 'cbe' && a.enabled)?.account_number ?? '';
+  const verify_et_cbe_account = cbeFromList || legacyCbe;
 
   const chapa_enabled = typeof row?.chapa_enabled === 'boolean' ? row.chapa_enabled : false;
   const chapa_mode = row?.chapa_mode === 'live' ? 'live' : 'test';
@@ -77,6 +87,7 @@ export async function loadBillingRuntime(): Promise<BillingRuntime> {
     verify_et_cbe_account,
     verify_et_account_name,
     verify_et_instructions,
+    verify_et_accounts,
     verify_et_ready: Boolean(verify_et_api_key),
     chapa_enabled,
     chapa_mode,
@@ -101,6 +112,8 @@ export function sanitizeBillingSettings(rt: BillingRuntime) {
     verify_et_cbe_account: rt.verify_et_cbe_account,
     verify_et_account_name: rt.verify_et_account_name,
     verify_et_instructions: rt.verify_et_instructions,
+    verify_et_accounts: rt.verify_et_accounts,
+    verify_et_bank_catalog: VERIFY_ET_BANKS,
     chapa_enabled: rt.chapa_enabled,
     chapa_mode: rt.chapa_mode,
     chapa_public_key: rt.public_key,
@@ -294,11 +307,8 @@ export function registerBillingRoutes(app: FastifyInstance) {
       providers: {
         verify_et: {
           enabled: rt.verify_et_enabled,
-          ready: rt.verify_et_ready,
-          banks: VERIFY_ET_BANKS,
-          telebirr_account: rt.verify_et_telebirr || null,
-          cbe_account: rt.verify_et_cbe_account || null,
-          account_name: rt.verify_et_account_name || null,
+          ready: rt.verify_et_ready && activeVerifyEtOptions(rt.verify_et_accounts).length > 0,
+          banks: activeVerifyEtOptions(rt.verify_et_accounts),
           instructions: rt.verify_et_instructions || null,
         },
         chapa: {
@@ -334,6 +344,10 @@ export function registerBillingRoutes(app: FastifyInstance) {
     const rt = await loadBillingRuntime();
     if (!rt.verify_et_enabled) throw new HttpError(400, 'This payment method is currently unavailable.');
     if (!rt.verify_et_api_key) throw new HttpError(503, 'This payment method has not been set up yet. Please contact support.');
+    const allowedBanks = activeVerifyEtOptions(rt.verify_et_accounts);
+    if (!allowedBanks.some((opt) => opt.id === b.bank)) {
+      throw new HttpError(400, 'The selected bank or wallet is not enabled for payments.');
+    }
 
     const plan = (
       await pool.query(

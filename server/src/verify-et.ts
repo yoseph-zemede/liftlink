@@ -13,6 +13,73 @@ export const VERIFY_ET_BANKS = [
 
 export type VerifyEtBank = (typeof VERIFY_ET_BANKS)[number]['id'];
 
+export interface VerifyEtAccountConfig {
+  bank: VerifyEtBank;
+  enabled: boolean;
+  account_number: string;
+  account_name: string;
+}
+
+export interface CustomerBankOption {
+  id: VerifyEtBank;
+  label: string;
+  hint: string;
+  account_number: string;
+  account_name: string;
+}
+
+const VALID_BANK_IDS = new Set<VerifyEtBank>(VERIFY_ET_BANKS.map((b) => b.id));
+
+/**
+ * Normalizes per-bank Verify.et receiving accounts (supports legacy single-name columns seamlessly).
+ */
+export function resolveVerifyEtAccounts(
+  rawAccounts: unknown,
+  legacy?: { telebirr?: string | null; cbe?: string | null; accountName?: string | null },
+): VerifyEtAccountConfig[] {
+  const byBank = new Map<VerifyEtBank, VerifyEtAccountConfig>();
+  if (Array.isArray(rawAccounts)) {
+    for (const item of rawAccounts) {
+      if (!item || typeof item !== 'object') continue;
+      const o = item as Record<string, unknown>;
+      const bank = o.bank as VerifyEtBank;
+      if (!VALID_BANK_IDS.has(bank)) continue;
+      const num = typeof o.account_number === 'string' ? o.account_number.trim() : '';
+      const name = typeof o.account_name === 'string' ? o.account_name.trim() : '';
+      const enabled = typeof o.enabled === 'boolean' ? o.enabled : Boolean(num);
+      byBank.set(bank, { bank, enabled, account_number: num, account_name: name });
+    }
+  }
+
+  if (byBank.size === 0 && legacy) {
+    const sharedName = legacy.accountName?.trim() ?? '';
+    const tb = legacy.telebirr?.trim() ?? '';
+    const cbe = legacy.cbe?.trim() ?? '';
+    if (tb) byBank.set('telebirr', { bank: 'telebirr', enabled: true, account_number: tb, account_name: sharedName });
+    if (cbe) byBank.set('cbe', { bank: 'cbe', enabled: true, account_number: cbe, account_name: sharedName });
+  }
+
+  return VERIFY_ET_BANKS.map((meta) => (
+    byBank.get(meta.id) ?? { bank: meta.id, enabled: false, account_number: '', account_name: '' }
+  ));
+}
+
+export function activeVerifyEtOptions(accounts: VerifyEtAccountConfig[]): CustomerBankOption[] {
+  const metaMap = new Map(VERIFY_ET_BANKS.map((m) => [m.id, m]));
+  return accounts
+    .filter((a) => a.enabled && a.account_number.trim().length > 0)
+    .map((a) => {
+      const m = metaMap.get(a.bank)!;
+      return {
+        id: a.bank,
+        label: m.label,
+        hint: m.hint,
+        account_number: a.account_number.trim(),
+        account_name: a.account_name.trim(),
+      };
+    });
+}
+
 export function buildVerifyEtPayload(input: {
   bank: VerifyEtBank;
   reference: string;

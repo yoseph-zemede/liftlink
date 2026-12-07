@@ -13,6 +13,8 @@ interface BillingSettingsState {
   verify_et_cbe_account: string;
   verify_et_account_name: string;
   verify_et_instructions: string;
+  verify_et_accounts?: { bank: string; enabled: boolean; account_number: string; account_name: string }[];
+  verify_et_bank_catalog?: { id: string; label: string; hint: string }[];
   chapa_enabled: boolean;
   chapa_mode: 'test' | 'live';
   chapa_public_key: string;
@@ -84,9 +86,8 @@ export function BillingAdminPanel({ tick, actor }: { tick: number; actor: AdminU
   const [vetEnabled, setVetEnabled] = useState(true);
   const [vetApiKey, setVetApiKey] = useState('');
   const [vetHookSecret, setVetHookSecret] = useState('');
-  const [vetTelebirr, setVetTelebirr] = useState('');
-  const [vetCbe, setVetCbe] = useState('');
-  const [vetAccountName, setVetAccountName] = useState('');
+  const [vetAccounts, setVetAccounts] = useState<{ bank: string; enabled: boolean; account_number: string; account_name: string }[]>([]);
+  const [vetCatalog, setVetCatalog] = useState<{ id: string; label: string; hint?: string }[]>([]);
   const [vetInstructions, setVetInstructions] = useState('');
 
   const [chapaEnabled, setChapaEnabled] = useState(false);
@@ -110,9 +111,23 @@ export function BillingAdminPanel({ tick, actor }: { tick: number; actor: AdminU
     setTrialDays(String(s.trial_days));
     setEnforced(s.enforced);
     setVetEnabled(s.verify_et_enabled);
-    setVetTelebirr(s.verify_et_telebirr ?? '');
-    setVetCbe(s.verify_et_cbe_account ?? '');
-    setVetAccountName(s.verify_et_account_name ?? '');
+    setVetCatalog(s.verify_et_bank_catalog ?? []);
+    if (s.verify_et_accounts && s.verify_et_accounts.length > 0) {
+      setVetAccounts(s.verify_et_accounts.map((a) => ({ ...a })));
+    } else {
+      const cat = s.verify_et_bank_catalog ?? [
+        { id: 'telebirr', label: 'Telebirr' },
+        { id: 'cbe', label: 'Commercial Bank of Ethiopia (CBE)' },
+      ];
+      setVetAccounts(cat.map((c) => ({
+        bank: c.id,
+        enabled: c.id === 'telebirr' ? Boolean(s.verify_et_telebirr) : c.id === 'cbe' ? Boolean(s.verify_et_cbe_account) : false,
+        account_number: c.id === 'telebirr' ? (s.verify_et_telebirr ?? '') : c.id === 'cbe' ? (s.verify_et_cbe_account ?? '') : '',
+        account_name: (c.id === 'telebirr' && s.verify_et_telebirr) || (c.id === 'cbe' && s.verify_et_cbe_account)
+          ? (s.verify_et_account_name ?? '')
+          : '',
+      })));
+    }
     setVetInstructions(s.verify_et_instructions ?? '');
     setChapaEnabled(s.chapa_enabled);
     setMode(s.chapa_mode);
@@ -149,9 +164,12 @@ export function BillingAdminPanel({ tick, actor }: { tick: number; actor: AdminU
           verify_et_enabled: vetEnabled,
           ...(vetApiKey.trim() ? { verify_et_api_key: vetApiKey.trim() } : {}),
           ...(vetHookSecret.trim() ? { verify_et_webhook_secret: vetHookSecret.trim() } : {}),
-          verify_et_telebirr: vetTelebirr.trim() || null,
-          verify_et_cbe_account: vetCbe.trim() || null,
-          verify_et_account_name: vetAccountName.trim() || null,
+          verify_et_accounts: vetAccounts.map((a) => ({
+            bank: a.bank,
+            enabled: a.enabled,
+            account_number: a.account_number.trim(),
+            account_name: a.account_name.trim(),
+          })),
           verify_et_instructions: vetInstructions.trim() || null,
           chapa_enabled: chapaEnabled,
           chapa_mode: mode,
@@ -361,21 +379,63 @@ export function BillingAdminPanel({ tick, actor }: { tick: number; actor: AdminU
               />
             </label>
 
-            <div className="adm-two">
-              <label className="adm-field">
-                <span>Receiving Telebirr Phone / ID</span>
-                <input className="adm-input" disabled={!canManage} placeholder="e.g. 0911223344" value={vetTelebirr} onChange={(e) => setVetTelebirr(e.target.value)} />
-              </label>
-              <label className="adm-field">
-                <span>Receiving CBE Account (13 digits)</span>
-                <input className="adm-input" disabled={!canManage} placeholder="e.g. 1000123456789" value={vetCbe} onChange={(e) => setVetCbe(e.target.value)} />
-              </label>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <span style={{ fontSize: 13, fontWeight: 600 }}>Receiving Wallets &amp; Banks (only enabled accounts appear to customers)</span>
+              {vetAccounts.map((acct, idx) => {
+                const label = vetCatalog.find((c) => c.id === acct.bank)?.label ?? acct.bank.toUpperCase();
+                const updateAcct = (patch: Partial<typeof acct>) =>
+                  setVetAccounts((prev) => prev.map((x, i) => (i === idx ? { ...x, ...patch } : x)));
+                return (
+                  <div
+                    key={acct.bank}
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 10,
+                      border: '1px solid var(--adm-line, #e2e8f0)',
+                      background: acct.enabled ? 'var(--adm-surface, #fff)' : 'var(--adm-surface-2, #f8fafc)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
+                    }}
+                  >
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 13.5, cursor: canManage ? 'pointer' : 'default' }}>
+                      <input
+                        type="checkbox"
+                        disabled={!canManage}
+                        checked={acct.enabled}
+                        onChange={(e) => updateAcct({ enabled: e.target.checked })}
+                      />
+                      <span>{label}</span>
+                    </label>
+                    <div className="adm-two">
+                      <label className="adm-field">
+                        <span>{acct.bank === 'telebirr' || acct.bank === 'mpesa' ? 'Wallet Phone / ID' : 'Account Number'}</span>
+                        <input
+                          className="adm-input"
+                          disabled={!canManage}
+                          placeholder={acct.bank === 'telebirr' ? 'e.g. 0911223344' : acct.bank === 'cbe' ? 'e.g. 1000123456789' : 'Account number'}
+                          value={acct.account_number}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            updateAcct({ account_number: val, ...(val.trim() && !acct.account_number.trim() ? { enabled: true } : {}) });
+                          }}
+                        />
+                      </label>
+                      <label className="adm-field">
+                        <span>Account Holder Name</span>
+                        <input
+                          className="adm-input"
+                          disabled={!canManage}
+                          placeholder={`Name on ${label}`}
+                          value={acct.account_name}
+                          onChange={(e) => updateAcct({ account_name: e.target.value })}
+                        />
+                      </label>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
-
-            <label className="adm-field">
-              <span>Account Holder Name</span>
-              <input className="adm-input" disabled={!canManage} placeholder="Shown to customer so they verify recipient" value={vetAccountName} onChange={(e) => setVetAccountName(e.target.value)} />
-            </label>
 
             <label className="adm-field">
               <span>Transfer Instructions (optional)</span>

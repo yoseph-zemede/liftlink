@@ -14,7 +14,13 @@ interface Plan {
   features: string[];
 }
 
-interface BankOption { id: string; label: string; hint: string }
+interface BankOption {
+  id: string;
+  label: string;
+  hint: string;
+  account_number?: string;
+  account_name?: string;
+}
 
 interface PlansPayload {
   trial_days: number;
@@ -26,9 +32,6 @@ interface PlansPayload {
       enabled: boolean;
       ready: boolean;
       banks: BankOption[];
-      telebirr_account: string | null;
-      cbe_account: string | null;
-      account_name: string | null;
       instructions: string | null;
     };
     chapa: {
@@ -80,7 +83,8 @@ export function SubscriptionView({
   const [gateway, setGateway] = useState<'verify_et' | 'chapa'>('verify_et');
 
   // Bank / mobile money transfer state
-  const [bank, setBank] = useState('telebirr');
+  const [bank, setBank] = useState('');
+  const [copiedNum, setCopiedNum] = useState(false);
   const [reference, setReference] = useState('');
   const [failedTx, setFailedTx] = useState<{ tx_ref: string; error: string } | null>(null);
   const [reviewNote, setReviewNote] = useState('');
@@ -108,6 +112,8 @@ export function SubscriptionView({
         const chapaOn = res.providers?.chapa.enabled;
         if (!vetOn && chapaOn) setGateway('chapa');
         else setGateway('verify_et');
+        const activeBanks = res.providers?.verify_et.banks ?? [];
+        setBank((cur) => (activeBanks.some((b) => b.id === cur) ? cur : (activeBanks[0]?.id ?? '')));
       })
       .catch((e: Error) => setErr(e.message));
     void loadHistory();
@@ -135,7 +141,9 @@ export function SubscriptionView({
 
   async function submitTransfer(e: React.FormEvent) {
     e.preventDefault();
+    const chosenBank = selectedBank?.id || bank;
     if (!selectedId) { setErr('Choose a plan first.'); return; }
+    if (!chosenBank) { setErr('Choose a wallet or bank first.'); return; }
     if (reference.trim().length < 4) { setErr('Enter the transaction reference from your transfer receipt.'); return; }
     setBusy(true); setErr(''); setMsg(''); setFailedTx(null);
     try {
@@ -143,7 +151,7 @@ export function SubscriptionView({
         tx_ref: string; paid: boolean; pending: boolean; failed?: boolean; can_request_review?: boolean; status: string; error?: string;
       }>('/billing/verify-et', {
         method: 'POST',
-        body: { plan_id: selectedId, bank, reference: reference.trim() },
+        body: { plan_id: selectedId, bank: chosenBank, reference: reference.trim() },
       });
       if (res.paid) {
         setReference('');
@@ -214,7 +222,24 @@ export function SubscriptionView({
   const chapa = data?.providers?.chapa;
   const bothOn = Boolean(vet?.enabled && chapa?.enabled);
   const selectedPlan = data?.plans.find((p) => p.id === selectedId);
-  const selectedBank = vet?.banks.find((b) => b.id === bank);
+  const selectedBank = vet?.banks.find((b) => b.id === bank) ?? vet?.banks[0];
+
+  async function copyAccountNumber(val: string) {
+    try {
+      await navigator.clipboard.writeText(val);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = val;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setCopiedNum(true);
+    window.setTimeout(() => setCopiedNum(false), 1800);
+  }
 
   const content = (
     <section className={onClose ? undefined : 'sub-gate'}>
@@ -351,31 +376,76 @@ export function SubscriptionView({
           )}
 
           {gateway === 'verify_et' && vet?.enabled && (
-            !vet.ready ? (
+            !vet.ready || vet.banks.length === 0 ? (
               <p className="notice" role="status">This payment method has not been set up yet. Please check back later or contact support.</p>
             ) : (
               <form className="card" onSubmit={submitTransfer}>
                 <h3 style={{ marginTop: 0 }}>Pay via Telebirr / Bank Transfer</h3>
-                {(vet.telebirr_account || vet.cbe_account || vet.account_name || vet.instructions) && (
-                  <div className="note" style={{ marginBottom: 12 }}>
+
+                <div className="field" style={{ marginTop: 0 }}>
+                  <span>Choose wallet or bank</span>
+                  <div className="bank-grid" role="radiogroup" aria-label="Wallet or bank">
+                    {vet.banks.map((b) => {
+                      const active = selectedBank?.id === b.id;
+                      return (
+                        <button
+                          key={b.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          className={`bank-pill${active ? ' on' : ''}`}
+                          onClick={() => { setBank(b.id); setCopiedNum(false); }}
+                        >
+                          {b.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {selectedBank && (
+                  <div className="bank-detail">
                     {selectedPlan && (
-                      <p style={{ margin: '0 0 6px' }}>
-                        <strong>Transfer {Number(selectedPlan.price).toLocaleString()} {selectedPlan.currency}</strong>
-                        {vet.account_name ? ` to ${vet.account_name}` : ''}:
-                      </p>
+                      <div className="bank-detail-row">
+                        <span className="muted">Amount</span>
+                        <strong>{Number(selectedPlan.price).toLocaleString()} {selectedPlan.currency}</strong>
+                      </div>
                     )}
-                    {vet.telebirr_account && <p style={{ margin: '2px 0' }}>Telebirr: <strong>{vet.telebirr_account}</strong></p>}
-                    {vet.cbe_account && <p style={{ margin: '2px 0' }}>CBE Account: <strong>{vet.cbe_account}</strong></p>}
-                    {vet.instructions && <p style={{ margin: '6px 0 0' }}>{vet.instructions}</p>}
+                    {selectedBank.account_name && (
+                      <div className="bank-detail-row">
+                        <span className="muted">{selectedBank.id === 'telebirr' || selectedBank.id === 'mpesa' ? 'Wallet Name' : 'Account Name'}</span>
+                        <strong>{selectedBank.account_name}</strong>
+                      </div>
+                    )}
+                    {selectedBank.account_number && (
+                      <div className="bank-detail-row">
+                        <span className="muted">{selectedBank.id === 'telebirr' || selectedBank.id === 'mpesa' ? 'Wallet Number' : 'Account Number'}</span>
+                        <div className="copy-row">
+                          <strong>{selectedBank.account_number}</strong>
+                          <button
+                            type="button"
+                            className="copy-btn"
+                            aria-label="Copy account number"
+                            onClick={() => void copyAccountNumber(selectedBank.account_number!)}
+                          >
+                            {copiedNum ? (
+                              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <polyline points="20 6 9 17 4 12" />
+                              </svg>
+                            ) : (
+                              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                              </svg>
+                            )}
+                            <span>{copiedNum ? 'Copied' : 'Copy'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    {vet.instructions && <p className="muted" style={{ margin: '6px 0 0', fontSize: 13 }}>{vet.instructions}</p>}
                   </div>
                 )}
-
-                <label className="field" style={{ marginTop: 0 }}>
-                  <span>Payment method used</span>
-                  <select value={bank} onChange={(e) => setBank(e.target.value)}>
-                    {vet.banks.map((b) => <option key={b.id} value={b.id}>{b.label}</option>)}
-                  </select>
-                </label>
 
                 <label className="field">
                   <span>Transaction reference / Receipt ID</span>
