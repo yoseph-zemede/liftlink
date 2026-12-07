@@ -67,3 +67,10 @@ export function loadPlates(unit: Unit): PlateSetup {
   return { bar, plates };
 }
 export const savePlates = (unit: Unit, setup: PlateSetup) => write(`ll.plates.${unit}`, setup);
+
+/** Removes all locally cached drafts, pending uploads and plate preferences. */
+export function clearLocalData() {
+  for (const key of [DRAFT, PENDING, 'll.plates.kg', 'll.plates.lb']) {
+    try { localStorage.removeItem(key); } catch { /* ignore */ }
+  }
+}

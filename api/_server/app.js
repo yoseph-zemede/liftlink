@@ -247,6 +247,36 @@ export function buildApp() {
        WHERE id = $1 RETURNING ${USER_COLUMNS}`, [req.user.id, body.unit ?? null, body.week_start ?? null, gym, location, body.is_trainer ?? null, body.discoverable ?? null]);
         return rows[0];
     });
+    // Permanently deletes all training, profile and coaching data for the signed-in user and resets account settings.
+    app.post('/api/me/reset', async (req) => {
+        const uid = req.user.id;
+        return tx(async (c) => {
+            await c.query(`DELETE FROM comments WHERE author_id = $1`, [uid]);
+            await c.query(`DELETE FROM personal_records WHERE user_id = $1`, [uid]);
+            await c.query(`DELETE FROM workouts WHERE user_id = $1`, [uid]);
+            await c.query(`UPDATE routines SET assigned_by = NULL WHERE assigned_by = $1`, [uid]);
+            await c.query(`DELETE FROM routines WHERE owner_id = $1`, [uid]);
+            await c.query(`DELETE FROM progress_photos WHERE user_id = $1`, [uid]);
+            await c.query(`DELETE FROM body_metrics WHERE user_id = $1`, [uid]);
+            await c.query(`DELETE FROM coach_links WHERE trainer_id = $1 OR trainee_id = $1`, [uid]);
+            await c.query(`DELETE FROM coach_reviews WHERE coach_id = $1 OR client_id = $1`, [uid]);
+            await c.query(`DELETE FROM member_profiles WHERE user_id = $1`, [uid]);
+            await c.query(`DELETE FROM coach_profiles WHERE user_id = $1`, [uid]);
+            await c.query(`DELETE FROM exercises WHERE owner_id = $1
+           AND id NOT IN (
+             SELECT exercise_id FROM routine_exercises
+             UNION SELECT backup_exercise_id FROM routine_exercises WHERE backup_exercise_id IS NOT NULL
+             UNION SELECT exercise_id FROM workout_exercises
+             UNION SELECT swapped_from_exercise FROM workout_exercises WHERE swapped_from_exercise IS NOT NULL
+             UNION SELECT exercise_id FROM personal_records
+           )`, [uid]);
+            const { rows } = await c.query(`UPDATE users
+         SET unit = 'kg', week_start = 1, is_trainer = false, gym_name = NULL, location = NULL,
+             onboarded_at = NULL, discoverable = true, photo = NULL, photo_updated_at = NULL
+         WHERE id = $1 RETURNING ${USER_COLUMNS}`, [uid]);
+            return rows[0];
+        });
+    });
     // ----- exercises -----
     app.post('/api/exercises', async (req, reply) => {
         const b = z

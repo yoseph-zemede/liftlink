@@ -66,6 +66,11 @@ export function App() {
     setMe({ ...me, user });
     if (!user.is_trainer && tab === 'clients') setTab('settings');
   };
+  const resetAll = (user: User) => {
+    setBanner('');
+    setTab('train');
+    setMe({ user, clients: 0, trainers: 0, invitations: 0, has_profile: false, startParam: null });
+  };
 
   const tabs: [Tab, string, IconName][] = [
     ['train', 'Train', 'train'],
@@ -99,7 +104,7 @@ export function App() {
         {tab === 'plan' && <Plan />}
         {tab === 'progress' && <Progress unit={me.user.unit} />}
         {tab === 'clients' && me.user.is_trainer && <Clients />}
-        {tab === 'settings' && <Settings me={me} onUser={setUser} onRefresh={() => void refresh()} />}
+        {tab === 'settings' && <Settings me={me} onUser={setUser} onRefresh={() => void refresh()} onReset={resetAll} />}
         </Boundary>
       </main>
       <nav aria-label="Main">

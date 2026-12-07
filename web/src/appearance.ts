@@ -1,5 +1,5 @@
 import { tg } from './api';
-import { effectiveMode, getTheme, parseAppearance, resolveTokens, type Appearance, type Mode } from './themes';
+import { DEFAULT_APPEARANCE, effectiveMode, getTheme, parseAppearance, resolveTokens, type Appearance, type Mode } from './themes';
 
 const KEY = 'll.appearance';
 
@@ -27,3 +27,9 @@ export function applyAppearance(a: Appearance): Mode {
 
 /** Choose and apply at once, and remember it. */
 export function setAppearance(a: Appearance) { saveAppearance(a); applyAppearance(a); }
+
+/** Clears saved theme/mode preference and restores the default appearance. */
+export function resetAppearance() {
+  try { localStorage.removeItem(KEY); } catch { /* ignore */ }
+  applyAppearance(DEFAULT_APPEARANCE);
+}

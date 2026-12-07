@@ -1,16 +1,17 @@
 import { useRef, useState } from 'react';
 import { api } from './api';
 import { STANDARD_PLATES, type Unit } from './plates';
-import { loadPlates, savePlates, type PlateSetup } from './store';
+import { clearLocalData, loadPlates, savePlates, type PlateSetup } from './store';
 import { Trainers } from './Trainers';
 import { MemberProfileCard } from './MemberProfile';
 import { CoachProfileCard } from './CoachProfile';
 import { AppearanceSettings } from './AppearanceSettings';
+import { resetAppearance } from './appearance';
 import { toJpegBase64, UserAvatar } from './Photos';
 import { PageHead } from './ui';
 import type { Me, User } from './types';
 
-export function Settings({ me, onUser, onRefresh }: { me: Me; onUser: (u: User) => void; onRefresh: () => void }) {
+export function Settings({ me, onUser, onRefresh, onReset }: { me: Me; onUser: (u: User) => void; onRefresh: () => void; onReset: (u: User) => void }) {
   const user = me.user;
   const unit = user.unit;
   const [editing, setEditing] = useState(false);
@@ -75,6 +76,16 @@ export function Settings({ me, onUser, onRefresh }: { me: Me; onUser: (u: User) 
     const v = Number(bar.replace(',', '.'));
     if (!Number.isFinite(v) || v <= 0 || v > 100) { setErr('Enter the bar weight, for example 20.'); return; }
     setErr(''); persist({ ...setup, bar: v });
+  }
+  async function resetEverything() {
+    if (!confirm('Reset everything? This permanently deletes all your workouts, routines, progress photos, body logs, profiles, coaching links and app settings. This cannot be undone.')) return;
+    setErr(''); setBusy(true);
+    try {
+      const fresh = await api<User>('/me/reset', { method: 'POST', body: {} });
+      clearLocalData();
+      resetAppearance();
+      onReset(fresh);
+    } catch (e) { setErr((e as Error).message); setBusy(false); }
   }
 
   return (
@@ -167,6 +178,13 @@ export function Settings({ me, onUser, onRefresh }: { me: Me; onUser: (u: User) 
           ))}
         </div>
         {setup.plates.length === 0 && <p className="notice">No plates selected, so the per-side hint will show only the bar.</p>}
+      </div>
+
+      <h2>Reset</h2>
+      <div className="card">
+        <h3>Reset everything</h3>
+        <p className="muted">Permanently deletes all your workouts, routines, progress photos, measurements, coaching links and device settings so you can start fresh.</p>
+        <button className="ghost danger" disabled={busy} onClick={resetEverything}>{busy ? 'Resetting…' : 'Reset everything'}</button>
       </div>
     </section>
   );

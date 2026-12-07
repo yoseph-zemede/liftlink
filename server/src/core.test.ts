@@ -768,10 +768,21 @@ test('API routes: DELETE with content-type application/json and empty body works
     if (sql.startsWith('UPDATE coach_profiles SET photo = NULL')) return { rows: [], rowCount: 1 };
     return { rows: [], rowCount: 0 };
   };
+  const deletedSql: string[] = [];
   (pool as unknown as { connect: () => Promise<{ query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>; release: () => void }> }).connect = async () => ({
-    query: async (sql: string) => {
+    query: async (sql: string, params: unknown[] = []) => {
+      deletedSql.push(sql);
       if (sql.startsWith('INSERT INTO routines')) return { rows: [{ id: ROUTINE_ID }] };
       if (sql.startsWith('INSERT INTO routine_exercises')) throw Object.assign(new Error('fk'), { code: '23503' });
+      if (sql.includes('UPDATE users') && sql.includes('onboarded_at = NULL')) {
+        return {
+          rows: [{
+            id: String(params[0]), telegram_id: 42, first_name: 'Anna', username: 'anna', language: 'en',
+            unit: 'kg', week_start: 1, is_trainer: false, gym_name: null, location: null,
+            onboarded_at: null, discoverable: true, has_photo: false, photo_updated_at: null,
+          }],
+        };
+      }
       return { rows: [] };
     },
     release: () => {},
@@ -850,6 +861,19 @@ test('API routes: DELETE with content-type application/json and empty body works
 
   assert.equal((await app.inject({ method: 'DELETE', url: '/api/me/photo', headers: memberHeaders })).statusCode, 204);
   assert.equal((await app.inject({ method: 'GET', url: `/api/users/${COACH_ID}/photo`, headers })).statusCode, 404);
+
+  // Account reset clears user data in a transaction and returns reset user
+  deletedSql.length = 0;
+  const resetRes = await app.inject({ method: 'POST', url: '/api/me/reset', headers, payload: {} });
+  assert.equal(resetRes.statusCode, 200);
+  assert.equal(resetRes.json().onboarded_at, null);
+  assert.equal(resetRes.json().is_trainer, false);
+  assert.equal(resetRes.json().has_photo, false);
+  assert.ok(deletedSql.some((s) => s.includes('DELETE FROM workouts')));
+  assert.ok(deletedSql.some((s) => s.includes('DELETE FROM routines')));
+  assert.ok(deletedSql.some((s) => s.includes('DELETE FROM progress_photos')));
+  assert.ok(deletedSql.some((s) => s.includes('DELETE FROM coach_links')));
+  assert.ok(deletedSql.some((s) => s.includes('COMMIT')));
 
   // Import and export routes are removed
   const imp = await app.inject({ method: 'POST', url: '/api/import', headers, payload: '{}' });
