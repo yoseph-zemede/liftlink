@@ -279,6 +279,7 @@ input.title:focus { background: var(--surface); box-shadow: 0 0 0 4px var(--acce
 /* ---- exercise library ---- */
 .media { margin: 14px 0; border-radius: var(--r-card); overflow: hidden; background: var(--surface-2); display: grid; place-items: center; }
 .media video { display: block; width: 100%; max-height: 360px; object-fit: contain; background: #000; }
+.media-yt iframe { display: block; width: 100%; aspect-ratio: 16 / 9; border: 0; background: #000; }
 .media img { display: block; width: auto; max-width: 100%; max-height: 360px; margin: 0 auto; object-fit: contain; background: #fff; border-radius: 14px; }
 .media:has(img) { padding: 16px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); }
 .media.none { min-height: 150px; padding: 22px; text-align: center; color: var(--muted); }

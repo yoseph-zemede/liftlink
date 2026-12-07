@@ -794,6 +794,45 @@ test('API routes: DELETE with content-type application/json and empty body works
         }],
       };
     }
+    if (sql.startsWith('INSERT INTO exercises')) {
+      return {
+        rows: [{
+          id: ROUTINE_ID,
+          owner_id: params[0],
+          name: params[1],
+          category: params[2],
+          primary_muscles: params[3],
+          secondary_muscles: params[4],
+          equipment: params[5],
+          kind: params[6],
+          per_side: params[7],
+          instructions: params[8],
+          media_url: params[9],
+          has_media: Boolean(params[9]),
+        }],
+      };
+    }
+    if (sql.includes('FROM exercises WHERE id = $2')) {
+      return {
+        rows: [{
+          id: params[1],
+          owner_id: params[0],
+          name: 'Cable Chest Fly',
+          category: 'Chest',
+          description: null,
+          steps: [],
+          instructions: 'Keep elbows soft.',
+          equipment: 'cable',
+          kind: 'weights',
+          per_side: false,
+          primary_muscles: ['chest'],
+          secondary_muscles: [],
+          media_path: null,
+          media_url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+          source: null,
+        }],
+      };
+    }
     return { rows: [], rowCount: 0 };
   };
   const deletedSql: string[] = [];
@@ -930,6 +969,33 @@ test('API routes: DELETE with content-type application/json and empty body works
   const patchWeekStart = await app.inject({ method: 'PATCH', url: '/api/me', headers, payload: { week_start: 0 } });
   assert.equal(patchWeekStart.statusCode, 200);
   assert.equal(patchWeekStart.json().week_start, 0);
+
+  // Custom exercise with YouTube link (for both clients and trainers)
+  const badYt = await app.inject({
+    method: 'POST', url: '/api/exercises', headers: memberHeaders,
+    payload: { name: 'Bad Link', youtube_url: 'https://example.com/video.mp4' },
+  });
+  assert.equal(badYt.statusCode, 400);
+
+  const createEx = await app.inject({
+    method: 'POST', url: '/api/exercises', headers: memberHeaders,
+    payload: {
+      name: 'Cable Chest Fly',
+      category: 'Chest',
+      primary_muscles: ['chest'],
+      equipment: 'cable',
+      kind: 'weights',
+      youtube_url: 'https://youtu.be/dQw4w9WgXcQ?t=12',
+    },
+  });
+  assert.equal(createEx.statusCode, 201);
+  assert.equal(createEx.json().media_url, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+  assert.equal(createEx.json().has_media, true);
+
+  const getEx = await app.inject({ method: 'GET', url: `/api/exercises/${ROUTINE_ID}`, headers: memberHeaders });
+  assert.equal(getEx.statusCode, 200);
+  assert.equal(getEx.json().media_kind, 'youtube');
+  assert.equal(getEx.json().media_url, 'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0&playsinline=1');
 });
 
 import { computeWeekStreaks, MUSCLE_GROUPS, resolveMuscles, summarizeMuscles } from './analytics.ts';
@@ -1021,4 +1087,17 @@ test('weekDays supports Sunday start and formatWeight respects decimal precision
   assert.equal(formatWeight(62.55, 1), '62.6');
   assert.equal(formatWeight(62.55, 2), '62.55');
   assert.equal(formatWeight(60, 2), '60');
+});
+
+import { parseYouTubeId } from './exercise-import.ts';
+
+test('YouTube URL parser accepts watch, short, shorts and embed URLs and rejects other hosts', () => {
+  assert.equal(parseYouTubeId('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=10'), 'dQw4w9WgXcQ');
+  assert.equal(parseYouTubeId('https://youtu.be/dQw4w9WgXcQ'), 'dQw4w9WgXcQ');
+  assert.equal(parseYouTubeId('https://youtube.com/shorts/dQw4w9WgXcQ'), 'dQw4w9WgXcQ');
+  assert.equal(parseYouTubeId('https://m.youtube.com/embed/dQw4w9WgXcQ'), 'dQw4w9WgXcQ');
+  assert.equal(mediaKind('https://youtu.be/dQw4w9WgXcQ'), 'youtube');
+  assert.equal(mediaUrl(undefined, 'https://youtu.be/dQw4w9WgXcQ'), 'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0&playsinline=1');
+  assert.equal(parseYouTubeId('https://vimeo.com/123456'), null);
+  assert.equal(parseYouTubeId('not a url'), null);
 });

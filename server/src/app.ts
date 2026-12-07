@@ -15,6 +15,7 @@ import { canStopBeingTrainer, cleanGymName, cleanLocation, ProfileError } from '
 import { decodeJpeg, MAX_IMAGE_BYTES, MAX_PHOTOS_PER_USER, MAX_THUMB_BYTES } from './photos.ts';
 import { bestOf, detectPrs, progressByWorkout, workoutVolume, type ExerciseKind, type LoggedSet } from './training.ts';
 import { computeWeekStreaks, RANGE_DAYS, summarizeMuscles, type MuscleRange, type MuscleSetRow } from './analytics.ts';
+import { categoryFor, parseYouTubeId } from './exercise-import.ts';
 
 interface User {
   id: string;
@@ -433,18 +434,39 @@ export function buildApp(): FastifyInstance {
     const b = z
       .object({
         name: z.string().trim().min(1).max(80),
+        category: z.string().trim().max(40).nullish(),
         primary_muscles: z.array(z.string().max(40)).max(8).default([]),
         secondary_muscles: z.array(z.string().max(40)).max(8).default([]),
-        equipment: z.string().max(40).nullish(),
+        equipment: z.string().trim().max(40).nullish(),
         kind: z.enum(['weights', 'bodyweight', 'timed', 'cardio']).default('weights'),
         per_side: z.boolean().default(false),
-        instructions: z.string().max(4000).nullish(),
+        instructions: z.string().trim().max(4000).nullish(),
+        youtube_url: z.string().trim().max(500).nullish(),
       })
       .parse(req.body);
+    let mediaUrlValue: string | null = null;
+    if (b.youtube_url) {
+      const yt = parseYouTubeId(b.youtube_url);
+      if (!yt) throw new HttpError(400, 'Enter a valid YouTube video link (for example https://youtube.com/watch?v=...).');
+      mediaUrlValue = `https://www.youtube.com/watch?v=${yt}`;
+    }
+    const category = b.category || categoryFor(null, b.primary_muscles);
     const { rows } = await pool.query(
-      `INSERT INTO exercises (owner_id, name, primary_muscles, secondary_muscles, equipment, kind, per_side, instructions)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
-      [req.user.id, b.name, b.primary_muscles, b.secondary_muscles, b.equipment ?? null, b.kind, b.per_side, b.instructions ?? null],
+      `INSERT INTO exercises (owner_id, name, category, primary_muscles, secondary_muscles, equipment, kind, per_side, instructions, media_url)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       RETURNING *, (media_path IS NOT NULL OR media_url IS NOT NULL) AS has_media`,
+      [
+        req.user.id,
+        b.name,
+        category,
+        b.primary_muscles.map((m) => m.toLowerCase()),
+        b.secondary_muscles.map((m) => m.toLowerCase()),
+        b.equipment || null,
+        b.kind,
+        b.per_side,
+        b.instructions || null,
+        mediaUrlValue,
+      ],
     );
     return reply.code(201).send(rows[0]);
   });

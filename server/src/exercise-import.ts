@@ -127,11 +127,50 @@ export function mapFreeExerciseDb(raw: Raw): MappedExercise | null {
   };
 }
 
-export const mediaKind = (path: string): 'video' | 'image' => (/\.(mp4|webm|mov|m4v)(\?|$)/i.test(path) ? 'video' : 'image');
+const YT_HOSTS = new Set([
+  'youtube.com',
+  'www.youtube.com',
+  'm.youtube.com',
+  'music.youtube.com',
+  'youtu.be',
+  'www.youtu.be',
+  'youtube-nocookie.com',
+  'www.youtube-nocookie.com',
+]);
 
-/** Full address of a media file: absolute addresses pass through, relative paths are joined to the media base. */
+/** Extracts an 11-character YouTube video ID from watch, share, shorts, live or embed URLs. */
+export function parseYouTubeId(raw: string): string | null {
+  const s = raw.trim();
+  if (!s) return null;
+  let u: URL;
+  try {
+    u = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
+  } catch {
+    return null;
+  }
+  if (!YT_HOSTS.has(u.hostname.toLowerCase())) return null;
+  let id: string | null = null;
+  if (u.hostname.toLowerCase().endsWith('youtu.be')) {
+    id = u.pathname.split('/').filter(Boolean)[0] ?? null;
+  } else if (u.pathname === '/watch') {
+    id = u.searchParams.get('v');
+  } else {
+    const m = /^\/(?:shorts|embed|live)\/([A-Za-z0-9_-]{11})(?:[/?#]|$)/.exec(u.pathname);
+    if (m) id = m[1];
+  }
+  return id && /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+}
+
+export const mediaKind = (path: string): 'video' | 'youtube' | 'image' => {
+  if (parseYouTubeId(path)) return 'youtube';
+  return /\.(mp4|webm|mov|m4v)(\?|$)/i.test(path) ? 'video' : 'image';
+};
+
+/** Full address of a media file: YouTube links become privacy-enhanced embed URLs, absolute addresses pass through, relative paths join media base. */
 export function mediaUrl(base: string | undefined, path: string | null): string | null {
   if (!path) return null;
+  const yt = parseYouTubeId(path);
+  if (yt) return `https://www.youtube-nocookie.com/embed/${yt}?rel=0&playsinline=1`;
   if (/^https?:\/\//i.test(path)) return path;
   if (!base) return null;
   return `${base.replace(/\/+$/, '')}/${path.replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/')}`;

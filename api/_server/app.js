@@ -15,6 +15,7 @@ import { canStopBeingTrainer, cleanGymName, cleanLocation, ProfileError } from "
 import { decodeJpeg, MAX_IMAGE_BYTES, MAX_PHOTOS_PER_USER, MAX_THUMB_BYTES } from "./photos.js";
 import { bestOf, detectPrs, progressByWorkout, workoutVolume } from "./training.js";
 import { computeWeekStreaks, RANGE_DAYS, summarizeMuscles } from "./analytics.js";
+import { categoryFor, parseYouTubeId } from "./exercise-import.js";
 const USER_COLUMNS = 'id, telegram_id, first_name, username, language, unit, week_start, is_trainer, gym_name, location, onboarded_at, discoverable, (photo IS NOT NULL) AS has_photo, photo_updated_at';
 /** Runs a profile check and turns its error into a 400 the app can show. */
 function checked(fn) {
@@ -335,16 +336,38 @@ export function buildApp() {
         const b = z
             .object({
             name: z.string().trim().min(1).max(80),
+            category: z.string().trim().max(40).nullish(),
             primary_muscles: z.array(z.string().max(40)).max(8).default([]),
             secondary_muscles: z.array(z.string().max(40)).max(8).default([]),
-            equipment: z.string().max(40).nullish(),
+            equipment: z.string().trim().max(40).nullish(),
             kind: z.enum(['weights', 'bodyweight', 'timed', 'cardio']).default('weights'),
             per_side: z.boolean().default(false),
-            instructions: z.string().max(4000).nullish(),
+            instructions: z.string().trim().max(4000).nullish(),
+            youtube_url: z.string().trim().max(500).nullish(),
         })
             .parse(req.body);
-        const { rows } = await pool.query(`INSERT INTO exercises (owner_id, name, primary_muscles, secondary_muscles, equipment, kind, per_side, instructions)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`, [req.user.id, b.name, b.primary_muscles, b.secondary_muscles, b.equipment ?? null, b.kind, b.per_side, b.instructions ?? null]);
+        let mediaUrlValue = null;
+        if (b.youtube_url) {
+            const yt = parseYouTubeId(b.youtube_url);
+            if (!yt)
+                throw new HttpError(400, 'Enter a valid YouTube video link (for example https://youtube.com/watch?v=...).');
+            mediaUrlValue = `https://www.youtube.com/watch?v=${yt}`;
+        }
+        const category = b.category || categoryFor(null, b.primary_muscles);
+        const { rows } = await pool.query(`INSERT INTO exercises (owner_id, name, category, primary_muscles, secondary_muscles, equipment, kind, per_side, instructions, media_url)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       RETURNING *, (media_path IS NOT NULL OR media_url IS NOT NULL) AS has_media`, [
+            req.user.id,
+            b.name,
+            category,
+            b.primary_muscles.map((m) => m.toLowerCase()),
+            b.secondary_muscles.map((m) => m.toLowerCase()),
+            b.equipment || null,
+            b.kind,
+            b.per_side,
+            b.instructions || null,
+            mediaUrlValue,
+        ]);
         return reply.code(201).send(rows[0]);
     });
     // ----- routines -----
