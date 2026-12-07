@@ -104,7 +104,7 @@ export function PhotosPanel({ base, who }: { base: string; who?: string }) {
           <input placeholder="Note (optional)" value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} aria-label="Photo note" />
           <input ref={fileInput} type="file" accept="image/*" hidden onChange={(e) => void upload(e.target.files?.[0])} />
           <button className="secondary" disabled={busy} onClick={() => fileInput.current?.click()}>{busy ? 'Uploading…' : 'Add a photo'}</button>
-          <p className="muted">Only you can see your photos unless you allow your trainer in the Coach tab.</p>
+          <p className="muted">Only you can see your photos unless you allow your trainer in Settings.</p>
         </div>
       )}
       {err && <p className="notice">{err}</p>}

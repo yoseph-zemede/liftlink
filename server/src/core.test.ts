@@ -709,10 +709,13 @@ test('API routes: DELETE with content-type application/json and empty body works
   const LINK_ID = '44444444-4444-4444-8444-444444444444';
   const INVITE_ID = '55555555-5555-4555-8555-555555555555';
   const COACH_ID = '66666666-6666-4666-8666-666666666666';
+  const WORKOUT_ID = '77777777-7777-4777-8777-777777777777';
   const routines = new Set([ROUTINE_ID]);
   const photos = new Set([PHOTO_ID]);
+  const workouts = new Set([WORKOUT_ID]);
 
   const origQuery = pool.query.bind(pool);
+  const origConnect = pool.connect.bind(pool);
   (pool as unknown as { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[]; rowCount?: number }> }).query = async (
     sql: string,
     params: unknown[] = [],
@@ -731,6 +734,11 @@ test('API routes: DELETE with content-type application/json and empty body works
       const existed = routines.delete(id);
       return { rows: [], rowCount: existed ? 1 : 0 };
     }
+    if (sql.startsWith('DELETE FROM workouts')) {
+      const id = String(params[0]);
+      const existed = workouts.delete(id);
+      return { rows: [], rowCount: existed ? 1 : 0 };
+    }
     if (sql.startsWith('DELETE FROM progress_photos')) {
       const id = String(params[0]);
       const existed = photos.delete(id);
@@ -743,7 +751,18 @@ test('API routes: DELETE with content-type application/json and empty body works
     if (sql.startsWith('UPDATE coach_profiles SET photo = NULL')) return { rows: [], rowCount: 1 };
     return { rows: [], rowCount: 0 };
   };
-  t.after(() => { (pool as unknown as { query: typeof origQuery }).query = origQuery; });
+  (pool as unknown as { connect: () => Promise<{ query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>; release: () => void }> }).connect = async () => ({
+    query: async (sql: string) => {
+      if (sql.startsWith('INSERT INTO routines')) return { rows: [{ id: ROUTINE_ID }] };
+      if (sql.startsWith('INSERT INTO routine_exercises')) throw Object.assign(new Error('fk'), { code: '23503' });
+      return { rows: [] };
+    },
+    release: () => {},
+  });
+  t.after(() => {
+    (pool as unknown as { query: typeof origQuery }).query = origQuery;
+    (pool as unknown as { connect: typeof origConnect }).connect = origConnect;
+  });
 
   const app = buildApp();
   await app.ready();
@@ -777,11 +796,20 @@ test('API routes: DELETE with content-type application/json and empty body works
   assert.equal(delBadId.statusCode, 400);
 
   // Other DELETE routes with Content-Type: application/json and empty body
+  assert.equal((await app.inject({ method: 'DELETE', url: `/api/workouts/${WORKOUT_ID}`, headers })).statusCode, 204);
   assert.equal((await app.inject({ method: 'DELETE', url: `/api/photos/${PHOTO_ID}`, headers })).statusCode, 204);
   assert.equal((await app.inject({ method: 'DELETE', url: `/api/coach/links/${LINK_ID}`, headers })).statusCode, 204);
   assert.equal((await app.inject({ method: 'DELETE', url: `/api/coach/invitations/${INVITE_ID}`, headers })).statusCode, 204);
   assert.equal((await app.inject({ method: 'DELETE', url: `/api/coaches/${COACH_ID}/review`, headers })).statusCode, 204);
   assert.equal((await app.inject({ method: 'DELETE', url: '/api/coach/profile/photo', headers })).statusCode, 204);
+
+  // Unknown exercise_id in routine returns 400 (not 500)
+  const badEx = await app.inject({
+    method: 'POST', url: '/api/routines', headers,
+    payload: { name: 'Push', exercises: [{ exercise_id: PHOTO_ID, sets: [] }] },
+  });
+  assert.equal(badEx.statusCode, 400);
+  assert.deepEqual(badEx.json(), { error: 'Unknown exercise' });
 
   // Invalid JSON still returns 400 rather than 500 Something went wrong
   const badJson = await app.inject({ method: 'POST', url: '/api/routines', headers, payload: '{broken' });

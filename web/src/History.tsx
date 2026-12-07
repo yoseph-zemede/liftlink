@@ -4,13 +4,13 @@ import { api } from './api';
 interface Summary { id: string; name: string; started_at: string; exercise_count: number; volume: number; pr_count: number; deload?: boolean }
 interface Detail {
   id: string; name: string; started_at: string; ended_at: string;
-  exercises: { id: string; name: string; sets: { set_number: number; weight: number | null; reps: number | null; set_type: string; completed: boolean }[] }[];
+  exercises: { id: string; name: string; sets: { set_number: number; weight: number | null; reps: number | null; seconds: number | null; set_type: string; completed: boolean }[] }[];
   comments: { id: string; body: string; author_name: string; created_at: string }[];
 }
 
 const fmtDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
 
-export function WorkoutDetail({ id, onBack }: { id: string; onBack: () => void }) {
+export function WorkoutDetail({ id, onBack, onDeleted }: { id: string; onBack: () => void; onDeleted?: () => void }) {
   const [d, setD] = useState<Detail | null>(null);
   const [text, setText] = useState('');
   const [err, setErr] = useState('');
@@ -19,24 +19,35 @@ export function WorkoutDetail({ id, onBack }: { id: string; onBack: () => void }
 
   async function send() {
     if (!text.trim()) return;
+    setErr('');
     try { await api(`/workouts/${id}/comments`, { body: { body: text } }); setText(''); await load(); }
     catch (e) { setErr((e as Error).message); }
   }
 
-  if (err) return <section><button className="ghost" onClick={onBack}>Back</button><p className="notice">{err}</p></section>;
+  async function remove() {
+    if (!confirm('Delete this workout? This cannot be undone.')) return;
+    setErr('');
+    try {
+      await api(`/workouts/${id}`, { method: 'DELETE' });
+      onDeleted?.();
+    } catch (e) { setErr((e as Error).message); }
+  }
+
+  if (err && !d) return <section><button className="ghost" onClick={onBack}>Back</button><p className="notice">{err}</p></section>;
   if (!d) return <section><p className="muted">Loading…</p></section>;
   return (
     <section>
       <button className="ghost" onClick={onBack}>Back</button>
       <h2 style={{ marginTop: 8 }}>{d.name}</h2>
       <p className="muted">{fmtDate(d.started_at)}</p>
+      {err && <p className="notice" role="alert">{err}</p>}
       {d.exercises.map((e) => (
         <div className="card" key={e.id}>
           <h3>{e.name}</h3>
           {e.sets.map((s) => (
             <p className="line" key={s.set_number}>
               <span className="n">{s.set_number}</span>
-              {s.weight != null ? `${s.weight} × ` : ''}{s.reps ?? '–'}{s.set_type === 'warmup' ? ' (warm-up)' : ''}
+              {s.weight != null ? `${s.weight} × ` : ''}{s.reps ?? (s.seconds != null ? `${s.seconds}s` : '–')}{s.set_type === 'warmup' ? ' (warm-up)' : ''}
             </p>
           ))}
         </div>
@@ -48,17 +59,27 @@ export function WorkoutDetail({ id, onBack }: { id: string; onBack: () => void }
         <input value={text} placeholder="Write a comment" onChange={(e) => setText(e.target.value)} />
         <button className="secondary" onClick={send}>Send</button>
       </div>
+      {onDeleted && <button className="ghost danger" onClick={remove}>Delete workout</button>}
     </section>
   );
 }
 
-export function WorkoutList({ path, empty }: { path: string; empty: string }) {
+export function WorkoutList({ path, empty, readOnly }: { path: string; empty: string; readOnly?: boolean }) {
   const [items, setItems] = useState<Summary[] | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [err, setErr] = useState('');
-  useEffect(() => { api<Summary[]>(path).then(setItems).catch((e: Error) => setErr(e.message)); }, [path]);
+  const load = () => api<Summary[]>(path).then(setItems).catch((e: Error) => setErr(e.message));
+  useEffect(() => { void load(); }, [path]);
 
-  if (open) return <WorkoutDetail id={open} onBack={() => setOpen(null)} />;
+  if (open) {
+    return (
+      <WorkoutDetail
+        id={open}
+        onBack={() => setOpen(null)}
+        onDeleted={readOnly ? undefined : () => { setOpen(null); void load(); }}
+      />
+    );
+  }
   if (err) return <p className="notice">{err}</p>;
   if (!items) return <p className="muted">Loading…</p>;
   if (items.length === 0) return <p className="muted pad">{empty}</p>;

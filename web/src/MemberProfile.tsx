@@ -75,9 +75,27 @@ function ProfileEditor({ unit, data, onClose, onSaved }: { unit: Unit; data: Loa
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const set = (k: keyof typeof f, v: string) => setF((cur) => ({ ...cur, [k]: v }));
-  const num = (v: string) => (v.trim() === '' ? null : Number(v.replace(',', '.')));
-  const toCm = (v: string) => { const n = num(v); return n == null || !Number.isFinite(n) ? (v.trim() === '' ? null : NaN) : unitToCm(unit, n); };
-  const toKg = (v: string) => { const n = num(v); return n == null || !Number.isFinite(n) ? (v.trim() === '' ? null : NaN) : unitToKg(unit, n); };
+  const num = (v: string) => {
+    const s = v.trim().replace(',', '.');
+    if (s === '') return null;
+    const n = Number(s);
+    return Number.isFinite(n) ? n : NaN;
+  };
+  const toCm = (v: string) => {
+    const n = num(v);
+    if (n === null) return null;
+    return Number.isFinite(n) ? unitToCm(unit, n) : v.trim();
+  };
+  const toKg = (v: string) => {
+    const n = num(v);
+    if (n === null) return null;
+    return Number.isFinite(n) ? unitToKg(unit, n) : v.trim();
+  };
+  const rawNum = (v: string) => {
+    const n = num(v);
+    if (n === null) return null;
+    return Number.isFinite(n) ? n : v.trim();
+  };
 
   async function save() {
     setBusy(true); setErr('');
@@ -86,7 +104,7 @@ function ProfileEditor({ unit, data, onClose, onSaved }: { unit: Unit; data: Loa
         method: 'PUT',
         body: {
           birth_date: f.birth_date || null, gender: f.gender || null, height_cm: toCm(f.height), weight_kg: toKg(f.weight), weight_day: new Date().toLocaleDateString('sv-SE'),
-          target_weight_kg: toKg(f.target), body_fat_pct: num(f.body_fat_pct),
+          target_weight_kg: toKg(f.target), body_fat_pct: rawNum(f.body_fat_pct),
           waist_cm: toCm(f.waist_cm), chest_cm: toCm(f.chest_cm), hips_cm: toCm(f.hips_cm), arm_cm: toCm(f.arm_cm), thigh_cm: toCm(f.thigh_cm),
           goals: f.goals, goal_notes: f.goal_notes || null, experience: f.experience || null, days_per_week: f.days || null, limitations: f.limitations || null,
         },

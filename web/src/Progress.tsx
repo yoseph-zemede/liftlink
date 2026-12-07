@@ -165,7 +165,7 @@ export function Progress({ unit, base = '', who }: { unit: string } & Partial<Sc
       </div>
       {panel === 'overview' && <Overview unit={unit} base={base} who={who} />}
       {panel === 'lifts' && <Lifts unit={unit} base={base} who={who} />}
-      {panel === 'history' && <WorkoutList path={`${base}/workouts`} empty={who ? `${who} has no workouts to show yet.` : 'No workouts yet. Finish one and it shows up here.'} />}
+      {panel === 'history' && <WorkoutList path={`${base}/workouts`} empty={who ? `${who} has no workouts to show yet.` : 'No workouts yet. Finish one and it shows up here.'} readOnly={Boolean(who)} />}
       {panel === 'body' && <Body base={base} who={who} unit={unit as Unit} />}
       {panel === 'photos' && <PhotosPanel base={base} who={who} />}
     </section>

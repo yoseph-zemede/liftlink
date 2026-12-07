@@ -13,7 +13,12 @@ type Prog = 'none' | 'linear' | 'double';
 interface EdExercise { exercise_id: string; name: string; kind: string; rest: string; prog: Prog; step: string; repMin: string; sets: EdSet[] }
 interface Editing { id: string | null; name: string; weekday: number | null; exercises: EdExercise[] }
 
-const num = (v: string) => (v.trim() === '' || Number.isNaN(Number(v)) ? null : Number(v));
+const num = (v: string) => {
+  const s = v.trim().replace(',', '.');
+  if (s === '') return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+};
 
 function fromRoutine(r: Routine): Editing {
   return {
@@ -38,11 +43,28 @@ export function Editor({ initial, onClose }: { initial: Editing; onClose: (saved
     if (!ed.name.trim()) { setErr('Give the routine a name.'); return; }
     if (ed.exercises.length === 0) { setErr('Add at least one exercise.'); return; }
     for (const e of ed.exercises) {
-      if (e.prog !== 'double') continue;
-      const low = num(e.repMin);
-      const top = Math.max(0, ...e.sets.filter((s) => s.set_type !== 'warmup').map((s) => num(s.reps) ?? 0));
-      if (low == null || low < 1) { setErr(`${e.name}: enter the lowest reps for the rep range.`); return; }
-      if (top <= low) { setErr(`${e.name}: the reps in each set are the top of the range, so they must be higher than ${low}.`); return; }
+      const rest = num(e.rest);
+      if (rest != null && (!Number.isInteger(rest) || rest < 0 || rest > 900)) {
+        setErr(`${e.name}: rest must be a whole number of seconds between 0 and 900.`);
+        return;
+      }
+      if (e.prog === 'none') continue;
+      const step = num(e.step);
+      if (step == null || step <= 0 || step > 100) {
+        setErr(`${e.name}: enter a positive weight increment (up to 100).`);
+        return;
+      }
+      const working = e.sets.filter((s) => s.set_type !== 'warmup');
+      if (working.length === 0 || working.some((s) => { const r = num(s.reps); return r == null || !Number.isInteger(r) || r < 1; })) {
+        setErr(`${e.name}: enter target reps for every working set to use automatic progression.`);
+        return;
+      }
+      if (e.prog === 'double') {
+        const low = num(e.repMin);
+        const top = Math.max(0, ...working.map((s) => num(s.reps) ?? 0));
+        if (low == null || !Number.isInteger(low) || low < 1) { setErr(`${e.name}: enter the lowest reps for the rep range.`); return; }
+        if (top <= low) { setErr(`${e.name}: the reps in each set are the top of the range, so they must be higher than ${low}.`); return; }
+      }
     }
     const body = {
       name: ed.name.trim(),

@@ -114,19 +114,24 @@ const workoutBody = z.object({
 // ---------- routines ----------
 
 async function insertRoutineExercises(db: Db, routineId: string, exercises: RoutineBody['exercises']): Promise<void> {
-  for (const [i, ex] of exercises.entries()) {
-    const re = await db.query(
-      `INSERT INTO routine_exercises (routine_id, exercise_id, position, superset_group, rest_seconds, backup_exercise_id, progression, progression_step, rep_min)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
-      [routineId, ex.exercise_id, i + 1, ex.superset_group ?? null, ex.rest_seconds ?? null, ex.backup_exercise_id ?? null, ex.progression ?? null, ex.progression_step ?? null, ex.rep_min ?? null],
-    );
-    for (const [j, s] of ex.sets.entries()) {
-      await db.query(
-        `INSERT INTO planned_sets (routine_exercise_id, set_number, set_type, target_reps, target_seconds, target_weight, target_rpe)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [re.rows[0].id, j + 1, s.set_type, s.target_reps ?? null, s.target_seconds ?? null, s.target_weight ?? null, s.target_rpe ?? null],
+  try {
+    for (const [i, ex] of exercises.entries()) {
+      const re = await db.query(
+        `INSERT INTO routine_exercises (routine_id, exercise_id, position, superset_group, rest_seconds, backup_exercise_id, progression, progression_step, rep_min)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+        [routineId, ex.exercise_id, i + 1, ex.superset_group ?? null, ex.rest_seconds ?? null, ex.backup_exercise_id ?? null, ex.progression ?? null, ex.progression_step ?? null, ex.rep_min ?? null],
       );
+      for (const [j, s] of ex.sets.entries()) {
+        await db.query(
+          `INSERT INTO planned_sets (routine_exercise_id, set_number, set_type, target_reps, target_seconds, target_weight, target_rpe)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [re.rows[0].id, j + 1, s.set_type, s.target_reps ?? null, s.target_seconds ?? null, s.target_weight ?? null, s.target_rpe ?? null],
+        );
+      }
     }
+  } catch (e) {
+    if ((e as { code?: string }).code === '23503') throw new HttpError(400, 'Unknown exercise');
+    throw e;
   }
 }
 
