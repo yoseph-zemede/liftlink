@@ -14,6 +14,7 @@ import { registerPeopleRoutes } from './routes-people.ts';
 import { canStopBeingTrainer, cleanGymName, cleanLocation, ProfileError } from './profile.ts';
 import { decodeJpeg, MAX_IMAGE_BYTES, MAX_PHOTOS_PER_USER, MAX_THUMB_BYTES } from './photos.ts';
 import { bestOf, detectPrs, progressByWorkout, workoutVolume, type ExerciseKind, type LoggedSet } from './training.ts';
+import { computeWeekStreaks, RANGE_DAYS, summarizeMuscles, type MuscleRange, type MuscleSetRow } from './analytics.ts';
 
 interface User {
   id: string;
@@ -202,23 +203,76 @@ async function liftProgressFor(uid: string, exerciseId: string) {
 }
 
 async function statsFor(uid: string) {
-  const weeks = await pool.query(
-    `SELECT g::date AS week, COALESCE(c.n, 0)::int AS workouts
-     FROM generate_series(date_trunc('week', now()) - interval '7 weeks', date_trunc('week', now()), interval '1 week') g
-     LEFT JOIN (SELECT date_trunc('week', started_at) AS w, count(*) AS n FROM workouts WHERE user_id = $1 GROUP BY 1) c ON c.w = g
-     ORDER BY g`,
-    [uid],
-  );
-  const totals = await pool.query(
-    `SELECT (SELECT count(*) FROM workouts WHERE user_id = $1)::int AS total_workouts,
-            (SELECT count(*) FROM workouts WHERE user_id = $1 AND started_at > now() - interval '30 days')::int AS workouts_30d,
-            COALESCE((SELECT sum(s.weight * s.reps) FROM sets s
-                      JOIN workout_exercises we ON we.id = s.workout_exercise_id JOIN workouts w ON w.id = we.workout_id
-                      WHERE w.user_id = $1 AND w.started_at > now() - interval '30 days' AND s.completed AND s.set_type <> 'warmup'), 0) AS volume_30d,
-            (SELECT count(*) FROM personal_records WHERE user_id = $1)::int AS pr_count`,
-    [uid],
-  );
-  return { weeks: weeks.rows, ...totals.rows[0] };
+  const [weeks, months, starts, totals] = await Promise.all([
+    pool.query(
+      `SELECT g::date AS week, COALESCE(c.n, 0)::int AS workouts
+       FROM generate_series(date_trunc('week', now()) - interval '7 weeks', date_trunc('week', now()), interval '1 week') g
+       LEFT JOIN (SELECT date_trunc('week', started_at) AS w, count(*) AS n FROM workouts WHERE user_id = $1 GROUP BY 1) c ON c.w = g
+       ORDER BY g`,
+      [uid],
+    ),
+    pool.query(
+      `SELECT to_char(m, 'YYYY-MM') AS month,
+              to_char(m, 'Mon') AS label,
+              COALESCE(w.workouts, 0)::int AS workouts,
+              COALESCE(w.minutes, 0)::int AS minutes,
+              COALESCE(v.volume, 0) AS volume
+       FROM generate_series(date_trunc('month', now()) - interval '11 months', date_trunc('month', now()), interval '1 month') m
+       LEFT JOIN (
+         SELECT date_trunc('month', started_at) AS mo,
+                count(*)::int AS workouts,
+                round(sum(GREATEST(0, EXTRACT(EPOCH FROM (ended_at - started_at)) / 60)))::int AS minutes
+         FROM workouts WHERE user_id = $1 AND started_at >= date_trunc('month', now()) - interval '11 months'
+         GROUP BY 1
+       ) w ON w.mo = m
+       LEFT JOIN (
+         SELECT date_trunc('month', wk.started_at) AS mo,
+                sum(s.weight * s.reps) AS volume
+         FROM sets s
+         JOIN workout_exercises we ON we.id = s.workout_exercise_id
+         JOIN workouts wk ON wk.id = we.workout_id
+         WHERE wk.user_id = $1 AND wk.started_at >= date_trunc('month', now()) - interval '11 months'
+           AND s.completed AND s.set_type <> 'warmup'
+         GROUP BY 1
+       ) v ON v.mo = m
+       ORDER BY m`,
+      [uid],
+    ),
+    pool.query(`SELECT started_at FROM workouts WHERE user_id = $1`, [uid]),
+    pool.query(
+      `SELECT (SELECT count(*) FROM workouts WHERE user_id = $1)::int AS total_workouts,
+              (SELECT count(*) FROM workouts WHERE user_id = $1 AND started_at > now() - interval '30 days')::int AS workouts_30d,
+              COALESCE((SELECT round(sum(GREATEST(0, EXTRACT(EPOCH FROM (ended_at - started_at)) / 60)))::int FROM workouts WHERE user_id = $1), 0) AS total_minutes,
+              COALESCE((SELECT sum(s.weight * s.reps) FROM sets s
+                        JOIN workout_exercises we ON we.id = s.workout_exercise_id JOIN workouts w ON w.id = we.workout_id
+                        WHERE w.user_id = $1 AND s.completed AND s.set_type <> 'warmup'), 0) AS total_volume,
+              COALESCE((SELECT sum(s.weight * s.reps) FROM sets s
+                        JOIN workout_exercises we ON we.id = s.workout_exercise_id JOIN workouts w ON w.id = we.workout_id
+                        WHERE w.user_id = $1 AND w.started_at > now() - interval '30 days' AND s.completed AND s.set_type <> 'warmup'), 0) AS volume_30d,
+              (SELECT count(*) FROM personal_records WHERE user_id = $1)::int AS pr_count`,
+      [uid],
+    ),
+  ]);
+  const streaks = computeWeekStreaks(starts.rows.map((r) => r.started_at as string | Date));
+  return { weeks: weeks.rows, months: months.rows, week_streak: streaks.current, best_streak: streaks.best, ...totals.rows[0] };
+}
+
+async function musclesFor(uid: string, range: MuscleRange) {
+  const days = RANGE_DAYS[range];
+  const windowDays = days == null ? null : Math.max(days, 7);
+  const sql = `
+    SELECT w.started_at, e.id AS exercise_id, e.name AS exercise_name,
+           e.kind, e.category, e.primary_muscles, e.secondary_muscles,
+           s.weight, s.reps, s.seconds
+    FROM sets s
+    JOIN workout_exercises we ON we.id = s.workout_exercise_id
+    JOIN workouts w ON w.id = we.workout_id
+    JOIN exercises e ON e.id = we.exercise_id
+    WHERE w.user_id = $1 AND s.completed AND s.set_type <> 'warmup'
+      ${windowDays == null ? '' : `AND w.started_at >= now() - ($2::int * interval '1 day')`}
+    ORDER BY w.started_at DESC LIMIT 100000`;
+  const { rows } = await pool.query(sql, windowDays == null ? [uid] : [uid, windowDays]);
+  return summarizeMuscles(rows as MuscleSetRow[], range);
 }
 
 // ---------- app ----------
@@ -606,9 +660,14 @@ export function buildApp(): FastifyInstance {
   app.get('/api/progress/:exerciseId', async (req) => liftProgressFor(req.user.id, exerciseParam(req)));
   app.get(`${CLIENT}/progress/:exerciseId`, async (req) => liftProgressFor(await clientOf(req, 'workouts'), exerciseParam(req)));
 
-  // Last 8 calendar weeks of activity (zeros included) plus headline numbers.
+  // Last 12 months + 8 weeks of activity, week streaks, and headline totals.
   app.get('/api/stats', async (req) => statsFor(req.user.id));
   app.get(`${CLIENT}/stats`, async (req) => statsFor(await clientOf(req, 'workouts')));
+
+  const muscleRangeQuery = (req: FastifyRequest) =>
+    z.object({ range: z.enum(['week', '30d', '60d', '90d', 'all']).default('30d') }).parse(req.query).range;
+  app.get('/api/muscles', async (req) => musclesFor(req.user.id, muscleRangeQuery(req)));
+  app.get(`${CLIENT}/muscles`, async (req) => musclesFor(await clientOf(req, 'workouts'), muscleRangeQuery(req)));
 
   app.put('/api/body', async (req) => {
     const b = z.object({ day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), weight_kg: z.number().min(20).max(500) }).parse(req.body);
@@ -621,9 +680,26 @@ export function buildApp(): FastifyInstance {
   });
 
   const bodyHistory = (uid: string) =>
-    pool.query(`SELECT day, weight_kg FROM body_metrics WHERE user_id = $1 ORDER BY day DESC LIMIT 365`, [uid]);
+    pool.query(`SELECT day, weight_kg FROM body_metrics WHERE user_id = $1 ORDER BY day DESC LIMIT 400`, [uid]);
+
+  const bodyGoal = async (uid: string) => {
+    const { rows } = await pool.query(`SELECT target_weight_kg FROM member_profiles WHERE user_id = $1`, [uid]);
+    return { target_weight_kg: rows[0]?.target_weight_kg ?? null };
+  };
 
   app.get('/api/body', async (req) => (await bodyHistory(req.user.id)).rows);
+  app.get('/api/body/goal', async (req) => bodyGoal(req.user.id));
+  app.get(`${CLIENT}/body/goal`, async (req) => bodyGoal(await clientOf(req, 'body')));
+  app.put('/api/body/goal', async (req) => {
+    const { target_weight_kg } = z.object({ target_weight_kg: z.number().min(25).max(400).nullable() }).parse(req.body);
+    const val = target_weight_kg == null ? null : Math.round(target_weight_kg * 10) / 10;
+    await pool.query(
+      `INSERT INTO member_profiles (user_id, target_weight_kg, updated_at) VALUES ($1, $2, now())
+       ON CONFLICT (user_id) DO UPDATE SET target_weight_kg = EXCLUDED.target_weight_kg, updated_at = now()`,
+      [req.user.id, val],
+    );
+    return { target_weight_kg: val };
+  });
 
   // ----- progress photos -----
   // Owners always see their own; a trainer needs the client's "photos" permission. Images are fetched with the

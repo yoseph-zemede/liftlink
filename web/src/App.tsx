@@ -75,7 +75,7 @@ export function App() {
   const tabs: [Tab, string, IconName][] = [
     ['train', 'Train', 'train'],
     ['plan', 'Plan', 'plan'],
-    ['progress', 'Progress', 'progress'],
+    ['progress', 'Status', 'progress'],
     ...(me.user.is_trainer ? [['clients', 'Clients', 'clients'] as [Tab, string, IconName]] : []),
     ['settings', 'Settings', 'settings'],
   ];

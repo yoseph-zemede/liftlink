@@ -766,6 +766,24 @@ test('API routes: DELETE with content-type application/json and empty body works
     if (sql.startsWith('DELETE FROM coach_links')) return { rows: [], rowCount: 1 };
     if (sql.startsWith('DELETE FROM coach_reviews')) return { rows: [], rowCount: 1 };
     if (sql.startsWith('UPDATE coach_profiles SET photo = NULL')) return { rows: [], rowCount: 1 };
+    if (sql.includes('INSERT INTO member_profiles (user_id, target_weight_kg')) return { rows: [], rowCount: 1 };
+    if (sql.startsWith('SELECT target_weight_kg FROM member_profiles')) return { rows: [{ target_weight_kg: 72.5 }], rowCount: 1 };
+    if (sql.includes('FROM sets s') && sql.includes('e.primary_muscles')) {
+      return {
+        rows: [{
+          started_at: new Date().toISOString(),
+          exercise_id: PHOTO_ID,
+          exercise_name: 'Barbell Bench Press',
+          kind: 'weights',
+          category: 'Chest',
+          primary_muscles: ['chest'],
+          secondary_muscles: ['triceps', 'shoulders'],
+          weight: 80,
+          reps: 8,
+          seconds: null,
+        }],
+      };
+    }
     return { rows: [], rowCount: 0 };
   };
   const deletedSql: string[] = [];
@@ -880,4 +898,87 @@ test('API routes: DELETE with content-type application/json and empty body works
   assert.equal(imp.statusCode, 404);
   const exp = await app.inject({ method: 'GET', url: '/api/export', headers });
   assert.equal(exp.statusCode, 404);
+
+  // Muscle analytics and body weight goal endpoints
+  const musclesRes = await app.inject({ method: 'GET', url: '/api/muscles?range=week', headers });
+  assert.equal(musclesRes.statusCode, 200);
+  const musclesJson = musclesRes.json();
+  assert.equal(musclesJson.muscles.length, 18);
+  assert.equal(musclesJson.muscles.find((m: { id: string }) => m.id === 'chest').sets, 1);
+  assert.equal(musclesJson.muscles.find((m: { id: string }) => m.id === 'triceps').sets, 0.5);
+
+  assert.equal((await app.inject({ method: 'GET', url: '/api/muscles?range=bad', headers })).statusCode, 400);
+
+  const putGoal = await app.inject({ method: 'PUT', url: '/api/body/goal', headers, payload: { target_weight_kg: 72.54 } });
+  assert.equal(putGoal.statusCode, 200);
+  assert.deepEqual(putGoal.json(), { target_weight_kg: 72.5 });
+  const getGoal = await app.inject({ method: 'GET', url: '/api/body/goal', headers });
+  assert.equal(getGoal.statusCode, 200);
+  assert.deepEqual(getGoal.json(), { target_weight_kg: 72.5 });
+});
+
+import { computeWeekStreaks, MUSCLE_GROUPS, resolveMuscles, summarizeMuscles } from './analytics.ts';
+
+test('analytics: all 18 muscle groups resolve cleanly and summarize balance, fatigue and strength', () => {
+  assert.equal(MUSCLE_GROUPS.length, 18);
+  const mapped = resolveMuscles(['pectorals', 'trapezius'], ['pectorals', 'triceps', 'serratus anterior'], 'Chest');
+  assert.deepEqual(mapped.primary, ['chest', 'traps']);
+  assert.deepEqual(mapped.secondary, ['triceps', 'serratus']);
+
+  const now = new Date('2026-12-07T12:00:00Z');
+  const rows = [
+    {
+      started_at: '2026-12-06T12:00:00Z',
+      exercise_id: 'bench',
+      exercise_name: 'Bench Press',
+      kind: 'weights' as const,
+      category: 'Chest',
+      primary_muscles: ['chest'],
+      secondary_muscles: ['triceps', 'shoulders'],
+      weight: 100,
+      reps: 5,
+      seconds: null,
+    },
+    {
+      started_at: '2026-10-15T12:00:00Z',
+      exercise_id: 'squat',
+      exercise_name: 'Back Squat',
+      kind: 'weights' as const,
+      category: 'Legs',
+      primary_muscles: ['quads'],
+      secondary_muscles: ['glutes'],
+      weight: 140,
+      reps: 5,
+      seconds: null,
+    },
+  ];
+
+  const week = summarizeMuscles(rows, 'week', now);
+  assert.equal(week.muscles.length, 18);
+  assert.equal(week.muscles.find((m) => m.id === 'chest')!.sets, 1);
+  assert.equal(week.muscles.find((m) => m.id === 'triceps')!.sets, 0.5);
+  assert.equal(week.muscles.find((m) => m.id === 'quads')!.sets, 0);
+  assert.ok(week.muscles.find((m) => m.id === 'chest')!.fatigue > 0);
+  assert.equal(week.muscles.find((m) => m.id === 'chest')!.strength_e1rm, 116.67);
+
+  const ninety = summarizeMuscles(rows, '90d', now);
+  assert.equal(ninety.muscles.find((m) => m.id === 'quads')!.sets, 1);
+  assert.equal(ninety.muscles.find((m) => m.id === 'glutes')!.sets, 0.5);
+  assert.equal(ninety.upper_sets, 2);
+  assert.equal(ninety.lower_sets, 1.5);
+});
+
+test('analytics: week streaks count consecutive Monday-start weeks and stay alive until first session', () => {
+  const now = new Date('2026-12-07T10:00:00Z'); // Monday
+  assert.deepEqual(computeWeekStreaks([], now), { current: 0, best: 0 });
+  const streaks = computeWeekStreaks([
+    '2026-10-14T10:00:00Z', // older 1-week run
+    '2026-11-18T10:00:00Z', // 3 weeks ago
+    '2026-11-25T10:00:00Z', // 2 weeks ago
+    '2026-12-02T10:00:00Z', // last week (still alive on Monday!)
+  ], now);
+  assert.deepEqual(streaks, { current: 3, best: 3 });
+
+  const broken = computeWeekStreaks(['2026-11-18T10:00:00Z'], now);
+  assert.deepEqual(broken, { current: 0, best: 1 });
 });
