@@ -8,6 +8,7 @@ import { Settings } from './Settings';
 import { Onboarding } from './Onboarding';
 import { InvitationInbox } from './Invitations';
 import { PinLock } from './PinLock';
+import { SubscriptionView } from './SubscriptionGate';
 import { Boundary, Icon, PageHead, type IconName } from './ui';
 import type { Me, User } from './types';
 
@@ -48,6 +49,7 @@ export function App() {
   const [err, setErr] = useState('');
   const [tab, setTab] = useState<Tab>('train');
   const [banner, setBanner] = useState('');
+  const [subSheet, setSubSheet] = useState(false);
   const [unlocked, setUnlocked] = useState<string | null>(readUnlocked);
   const handledInvite = useRef(false);
   const startParam = tg?.initDataUnsafe.start_param ?? null;
@@ -73,6 +75,14 @@ export function App() {
   }
   if (me.user.has_pin && unlocked !== me.user.id) {
     return <PinLock user={me.user} onUnlock={() => { writeUnlocked(me.user.id); setUnlocked(me.user.id); }} />;
+  }
+  if (me.subscription && !me.subscription.access_allowed) {
+    return (
+      <SubscriptionView
+        subscription={me.subscription}
+        onActivated={async () => { await refresh(); }}
+      />
+    );
   }
 
   const setUser = (user: User) => {
@@ -109,6 +119,14 @@ export function App() {
             </div>
           </div>
         )}
+        {me.subscription?.status === 'trialing' && me.subscription.days_left <= 3 && (
+          <div className="notice row" style={{ justifyContent: 'space-between', marginTop: 0 }} role="status">
+            <span>
+              <strong>{me.subscription.days_left} {me.subscription.days_left === 1 ? 'day' : 'days'}</strong> left in your free trial.
+            </span>
+            <button className="secondary fit" style={{ minHeight: 36, padding: '0 14px' }} onClick={() => setSubSheet(true)}>Subscribe</button>
+          </div>
+        )}
         {me.invitations > 0 && (tab === 'train' || tab === 'settings') && <InvitationInbox onChange={() => void refresh()} />}
         {tab === 'train' && !me.has_profile && !me.user.is_trainer && (
           <div className="notice" role="status">
@@ -120,9 +138,16 @@ export function App() {
         {tab === 'plan' && <Plan />}
         {tab === 'progress' && <Progress unit={me.user.unit} />}
         {tab === 'clients' && me.user.is_trainer && <Clients />}
-        {tab === 'settings' && <Settings me={me} onUser={setUser} onRefresh={() => void refresh()} onReset={resetAll} onLock={lockNow} />}
+        {tab === 'settings' && <Settings me={me} onUser={setUser} onRefresh={() => void refresh()} onReset={resetAll} onLock={lockNow} onOpenBilling={() => setSubSheet(true)} />}
         </Boundary>
       </main>
+      {subSheet && me.subscription && (
+        <SubscriptionView
+          subscription={me.subscription}
+          onClose={() => setSubSheet(false)}
+          onActivated={async () => { await refresh(); setSubSheet(false); }}
+        />
+      )}
       <nav aria-label="Main">
         {tabs.map(([key, label, icon]) => (
           <button key={key} aria-current={tab === key ? 'page' : undefined} onClick={() => setTab(key)}>

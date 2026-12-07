@@ -5,12 +5,14 @@ import {
 import { AuditPanel, ModerationPanel, OverviewPanel } from './OverviewModerationAudit';
 import { UsersSupportPanel } from './UsersSupportPanel';
 import { ExercisesPanel, SystemDevPanel, TeamPanel } from './ExercisesSystemTeam';
+import { BillingAdminPanel } from './BillingAdminPanel';
 
-type Section = 'overview' | 'users' | 'exercises' | 'moderation' | 'system' | 'audit' | 'team';
+type Section = 'overview' | 'users' | 'billing' | 'exercises' | 'moderation' | 'system' | 'audit' | 'team';
 
 const NAV_ITEMS: { id: Section; label: string; perm: AdminPermission }[] = [
   { id: 'overview', label: 'Overview', perm: 'view_overview' },
   { id: 'users', label: 'Users & Support', perm: 'view_users' },
+  { id: 'billing', label: 'Billing & Plans', perm: 'view_billing' },
   { id: 'exercises', label: 'Exercise Library', perm: 'manage_exercises' },
   { id: 'moderation', label: 'Moderation', perm: 'moderate_content' },
   { id: 'system', label: 'System & Dev', perm: 'view_telemetry' },
@@ -210,6 +212,7 @@ export function AdminApp() {
         <main className="adm-content">
           {activeNav?.id === 'overview' && <OverviewPanel tick={tick} />}
           {activeNav?.id === 'users' && <UsersSupportPanel tick={tick} actor={actor} />}
+          {activeNav?.id === 'billing' && <BillingAdminPanel tick={tick} actor={actor} />}
           {activeNav?.id === 'exercises' && <ExercisesPanel tick={tick} />}
           {activeNav?.id === 'moderation' && <ModerationPanel tick={tick} actor={actor} />}
           {activeNav?.id === 'system' && <SystemDevPanel tick={tick} />}

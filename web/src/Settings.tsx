@@ -27,7 +27,9 @@ const SETTINGS_TABS: [SettingsTab, string][] = [
 const REST_PRESETS = [60, 90, 120, 180];
 const REST_PAUSE_PRESETS = [15, 20, 30];
 
-export function Settings({ me, onUser, onRefresh, onReset, onLock }: { me: Me; onUser: (u: User) => void; onRefresh: () => void; onReset: (u: User) => void; onLock: () => void }) {
+export function Settings({ me, onUser, onRefresh, onReset, onLock, onOpenBilling }: {
+  me: Me; onUser: (u: User) => void; onRefresh: () => void; onReset: (u: User) => void; onLock: () => void; onOpenBilling?: () => void;
+}) {
   const user = me.user;
   const unit = user.unit;
   const weekStart: 0 | 1 = user.week_start === 0 ? 0 : 1;
@@ -313,6 +315,35 @@ export function Settings({ me, onUser, onRefresh, onReset, onLock }: { me: Me; o
       {section === 'profile' && (
         <>
           <MemberProfileCard unit={unit} onSaved={onRefresh} />
+
+          {me.subscription && (
+            <>
+              <p className="section-label">Subscription</p>
+              <div className="settings-group">
+                <div className="setting-row col">
+                  <div className="setting-meta">
+                    <strong>
+                      {me.subscription.status === 'active'
+                        ? `Active: ${me.subscription.plan_name ?? 'Pro'}`
+                        : me.subscription.status === 'trialing'
+                          ? `Free trial · ${me.subscription.days_left} ${me.subscription.days_left === 1 ? 'day' : 'days'} left`
+                          : 'Free trial expired'}
+                    </strong>
+                    <span className="muted">
+                      {me.subscription.status === 'active' && me.subscription.expires_at
+                        ? `Renews / valid through ${new Date(me.subscription.expires_at).toLocaleDateString()}`
+                        : `Includes all features during your ${me.subscription.trial_days}-day trial. Pay anytime with Chapa.`}
+                    </span>
+                  </div>
+                  {onOpenBilling && (
+                    <button className="secondary" onClick={onOpenBilling}>
+                      {me.subscription.status === 'active' ? 'Extend or view plans' : 'Subscribe with Chapa'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
 
           <p className="section-label">App lock</p>
           <div className="settings-group">

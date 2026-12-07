@@ -10,6 +10,7 @@ interface TelegramWebApp {
   onEvent?(event: string, handler: () => void): void;
   HapticFeedback?: { impactOccurred(s: 'light' | 'medium'): void; notificationOccurred(s: 'success' | 'error'): void };
   openTelegramLink(url: string): void;
+  openLink?(url: string): void;
 }
 declare global {
   interface Window { Telegram?: { WebApp: TelegramWebApp } }

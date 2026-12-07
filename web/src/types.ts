@@ -16,8 +16,20 @@ export interface User {
   has_pin?: boolean;
 }
 
+export interface SubscriptionInfo {
+  status: 'trialing' | 'active' | 'expired';
+  access_allowed: boolean;
+  enforced: boolean;
+  trial_days: number;
+  trial_ends_at: string | null;
+  expires_at: string | null;
+  days_left: number;
+  plan_name: string | null;
+}
+
 export interface Me {
   user: User; clients: number; trainers: number; startParam: string | null;
   invitations: number; // invitations from coaches waiting for an answer
   has_profile: boolean; // whether the fitness profile has been filled in
+  subscription?: SubscriptionInfo;
 }

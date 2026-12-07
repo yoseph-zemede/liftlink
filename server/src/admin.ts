@@ -11,31 +11,33 @@ export type AdminPermission =
   | 'moderate_content'
   | 'manage_exercises'
   | 'view_telemetry'
+  | 'view_billing'
+  | 'manage_billing'
   | 'manage_team'
   | 'view_audit';
 
 export const ROLE_META: Record<AdminRole, { label: string; summary: string; permissions: AdminPermission[] }> = {
   owner: {
     label: 'Owner',
-    summary: 'Full platform ownership, KPIs, team & billing/ops governance',
+    summary: 'Full platform ownership, pricing & Chapa billing, KPIs, and team governance',
     permissions: [
       'view_overview', 'view_users', 'support_actions', 'suspend_users',
-      'moderate_content', 'manage_exercises', 'view_telemetry', 'manage_team', 'view_audit',
+      'moderate_content', 'manage_exercises', 'view_telemetry', 'view_billing', 'manage_billing', 'manage_team', 'view_audit',
     ],
   },
   sysadmin: {
     label: 'System Admin',
-    summary: 'User accounts, moderation, catalog management, ops & staff access',
+    summary: 'User accounts, moderation, catalog & subscription plan management',
     permissions: [
       'view_overview', 'view_users', 'support_actions', 'suspend_users',
-      'moderate_content', 'manage_exercises', 'view_telemetry', 'manage_team', 'view_audit',
+      'moderate_content', 'manage_exercises', 'view_telemetry', 'view_billing', 'manage_billing', 'manage_team', 'view_audit',
     ],
   },
   support: {
     label: 'Customer Support',
-    summary: 'User lookup, PIN lock recovery, support notes, review & comment moderation',
+    summary: 'User lookup, PIN lock recovery, billing lookup, support notes & moderation',
     permissions: [
-      'view_overview', 'view_users', 'support_actions', 'moderate_content', 'view_audit',
+      'view_overview', 'view_users', 'support_actions', 'moderate_content', 'view_billing', 'view_audit',
     ],
   },
   developer: {

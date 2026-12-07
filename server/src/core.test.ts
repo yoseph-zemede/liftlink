@@ -720,6 +720,16 @@ test('API routes: DELETE with content-type application/json and empty body works
   const userPhotos = new Map<string, Buffer>();
   const pinState = new Map<string, { pin_hash: string | null; pin_failed_attempts: number; pin_locked_until: Date | null }>();
   const adminUsers: { id: string; email: string; name: string; role: string; password_hash: string; active: boolean }[] = [];
+  let billingRow = {
+    trial_days: 14,
+    enforced: true,
+    chapa_mode: 'test',
+    chapa_public_key: '',
+    chapa_secret_enc: null as string | null,
+    chapa_encryption_enc: null as string | null,
+    chapa_webhook_secret_enc: null as string | null,
+  };
+  const billingPlans: Record<string, unknown>[] = [];
 
   const origQuery = pool.query.bind(pool);
   const origConnect = pool.connect.bind(pool);
@@ -729,12 +739,16 @@ test('API routes: DELETE with content-type application/json and empty body works
   ) => {
     if (sql.includes('INSERT INTO users')) {
       const tgId = Number(params[0]);
-      const uid = tgId === 43 ? COACH_ID : USER_ID;
+      const uid = tgId === 43 ? COACH_ID : tgId === 44 ? PHOTO_ID : USER_ID;
+      const expired = tgId === 44;
       return {
         rows: [{
-          id: uid, telegram_id: tgId, first_name: tgId === 43 ? 'Member' : 'Anna', username: 'anna', language: 'en',
-          unit: 'kg', week_start: 1, is_trainer: tgId !== 43, gym_name: 'Iron', location: 'City',
-          onboarded_at: '2026-12-01T00:00:00Z', discoverable: true,
+          id: uid, telegram_id: tgId, first_name: tgId === 43 ? 'Member' : tgId === 44 ? 'Expired' : 'Anna', username: 'anna', language: 'en',
+          unit: 'kg', week_start: 1, is_trainer: tgId === 42, gym_name: 'Iron', location: 'City',
+          onboarded_at: expired ? '2026-11-01T00:00:00Z' : '2026-12-01T00:00:00Z',
+          trial_started_at: expired ? '2026-11-01T00:00:00Z' : '2026-12-01T00:00:00Z',
+          subscription_expires_at: null, subscription_plan_name: null,
+          discoverable: true, suspended: false,
           has_photo: userPhotos.has(uid), photo_updated_at: userPhotos.has(uid) ? '2026-12-07T10:00:00Z' : null,
           has_pin: Boolean(pinState.get(uid)?.pin_hash),
         }],
@@ -900,11 +914,42 @@ test('API routes: DELETE with content-type application/json and empty body works
     if (sql.includes('FROM admin_users') && sql.includes('ORDER BY')) {
       return { rows: adminUsers };
     }
-    if (sql.startsWith('SELECT id, first_name FROM users WHERE id = $1')) {
-      return { rows: [{ id: String(params[0]), first_name: 'Anna' }] };
+    if (sql.startsWith('SELECT id, first_name') && sql.includes('FROM users WHERE id = $1')) {
+      return { rows: [{ id: String(params[0]), first_name: 'Anna', subscription_expires_at: null }] };
     }
     if (sql.includes('FROM admin_audit_logs')) {
       return { rows: [] };
+    }
+    if (sql.includes('FROM billing_settings WHERE id = 1')) {
+      return { rows: [billingRow] };
+    }
+    if (sql.startsWith('UPDATE billing_settings SET')) {
+      if (params[0] != null) billingRow.trial_days = Number(params[0]);
+      if (params[1] != null) billingRow.enforced = Boolean(params[1]);
+      if (params[2] != null) billingRow.chapa_mode = String(params[2]);
+      if (params[3]) billingRow.chapa_public_key = String(params[4] ?? '');
+      if (params[5]) billingRow.chapa_secret_enc = String(params[5]);
+      if (params[6]) billingRow.chapa_encryption_enc = String(params[6]);
+      if (params[7]) billingRow.chapa_webhook_secret_enc = String(params[7]);
+      return { rows: [], rowCount: 1 };
+    }
+    if (sql.startsWith('INSERT INTO subscription_plans')) {
+      const plan = {
+        id: ROUTINE_ID, name: params[0], description: params[1], price: params[2], currency: params[3],
+        interval_unit: params[4], interval_count: params[5], badge: params[6], features: params[7],
+        active: params[8], sort_order: params[9],
+      };
+      billingPlans.push(plan);
+      return { rows: [plan] };
+    }
+    if (sql.includes('FROM subscription_plans WHERE active')) {
+      return { rows: billingPlans.filter((p) => p.active !== false) };
+    }
+    if (sql.includes('FROM subscription_plans')) {
+      return { rows: billingPlans };
+    }
+    if (sql.includes('FROM payments')) {
+      return { rows: sql.includes('AS paid_subscribers') ? [{ paid_subscribers: 0, paid_transactions: 0, total_revenue: 0 }] : [] };
     }
     return { rows: [], rowCount: 0 };
   };
@@ -1187,6 +1232,54 @@ test('API routes: DELETE with content-type application/json and empty body works
     method: 'GET', url: '/api/admin/audit', headers: { authorization: `Bearer ${supportToken}` },
   });
   assert.equal(auditRes.statusCode, 200);
+
+  // Admin configures Chapa test keys + subscription plans; expired 2-week trial user is gated (402) except billing
+  const saveCfg = await app.inject({
+    method: 'PUT', url: '/api/admin/billing/settings',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${ownerToken}` },
+    payload: {
+      trial_days: 14,
+      enforced: true,
+      chapa_mode: 'test',
+      chapa_public_key: 'CHAPUBK_TEST-demo123456',
+      chapa_secret_key: 'CHASECK_TEST-secret987654',
+      chapa_encryption_key: '123456789012345678901234',
+    },
+  });
+  assert.equal(saveCfg.statusCode, 200);
+  assert.equal(saveCfg.json().chapa_ready, true);
+  assert.equal(saveCfg.json().has_secret_key, true);
+  assert.equal(saveCfg.json().secret_key_masked.includes('secret987654'), false);
+
+  const createPlan = await app.inject({
+    method: 'POST', url: '/api/admin/billing/plans',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${ownerToken}` },
+    payload: {
+      name: 'Annual Pro', price: 2499, currency: 'ETB', interval_unit: 'year', interval_count: 1, badge: 'Best value',
+    },
+  });
+  assert.equal(createPlan.statusCode, 201);
+
+  const expiredHeaders = { 'content-type': 'application/json', 'x-dev-user': '44' };
+  const meExpired = await app.inject({ method: 'GET', url: '/api/me', headers: expiredHeaders });
+  assert.equal(meExpired.statusCode, 200);
+  assert.equal(meExpired.json().subscription.status, 'expired');
+  assert.equal(meExpired.json().subscription.access_allowed, false);
+
+  const blockedWorkouts = await app.inject({ method: 'GET', url: '/api/workouts', headers: expiredHeaders });
+  assert.equal(blockedWorkouts.statusCode, 402);
+
+  const plansForExpired = await app.inject({ method: 'GET', url: '/api/billing/plans', headers: expiredHeaders });
+  assert.equal(plansForExpired.statusCode, 200);
+  assert.equal(plansForExpired.json().chapa_ready, true);
+  assert.equal(plansForExpired.json().plans.length, 1);
+
+  const badWebhook = await app.inject({
+    method: 'POST', url: '/api/webhooks/chapa',
+    headers: { 'content-type': 'application/json', 'chapa-signature': 'deadbeef' },
+    payload: { tx_ref: 'll-123' },
+  });
+  assert.equal(badWebhook.statusCode, 401);
 });
 
 import { computeWeekStreaks, MUSCLE_GROUPS, resolveMuscles, summarizeMuscles } from './analytics.ts';
@@ -1378,4 +1471,57 @@ test('admin security: password hashing, signed tokens, setup key check and role 
   assert.equal(hasPermission('support', 'view_telemetry'), false);
   assert.equal(hasPermission('developer', 'view_telemetry'), true);
   assert.equal(hasPermission('developer', 'suspend_users'), false);
+});
+
+import { computeExtendedExpiry, evaluateSubscriptionAccess } from './subscription.ts';
+import { decryptSecret, encryptChapaDirectPayload, encryptSecret, maskApiKey, verifyChapaWebhookSignature } from './chapa.ts';
+
+test('subscription: 2-week trial, expiry gating, and calendar extensions', () => {
+  const now = new Date('2026-12-15T12:00:00Z');
+  const trialing = evaluateSubscriptionAccess(
+    { onboarded_at: '2026-12-05T12:00:00Z', trial_started_at: '2026-12-05T12:00:00Z' },
+    { trial_days: 14, enforced: true },
+    now,
+  );
+  assert.equal(trialing.status, 'trialing');
+  assert.equal(trialing.access_allowed, true);
+  assert.equal(trialing.days_left, 4);
+
+  const expired = evaluateSubscriptionAccess(
+    { onboarded_at: '2026-11-30T12:00:00Z', trial_started_at: '2026-11-30T12:00:00Z' },
+    { trial_days: 14, enforced: true },
+    now,
+  );
+  assert.equal(expired.status, 'expired');
+  assert.equal(expired.access_allowed, false);
+
+  const active = evaluateSubscriptionAccess(
+    { onboarded_at: '2026-11-01T12:00:00Z', trial_started_at: '2026-11-01T12:00:00Z', subscription_expires_at: '2027-01-15T12:00:00Z', subscription_plan_name: 'Annual Pro' },
+    { trial_days: 14, enforced: true },
+    now,
+  );
+  assert.equal(active.status, 'active');
+  assert.equal(active.access_allowed, true);
+  assert.equal(active.plan_name, 'Annual Pro');
+
+  const plusMonth = computeExtendedExpiry(null, 'month', 1, now);
+  assert.equal(plusMonth.toISOString(), '2027-01-15T12:00:00.000Z');
+  const stackedYear = computeExtendedExpiry(plusMonth, 'year', 1, now);
+  assert.equal(stackedYear.toISOString(), '2028-01-15T12:00:00.000Z');
+});
+
+test('chapa helpers: AES-GCM key encryption, webhook signature verification, and 3DES payload encryption', () => {
+  const seed = Buffer.from('test-seed-key-32bytes-minimum-len');
+  const cipher = encryptSecret('CHASECK_TEST-abcdef1234', seed);
+  assert.notEqual(cipher, 'CHASECK_TEST-abcdef1234');
+  assert.equal(decryptSecret(cipher, seed), 'CHASECK_TEST-abcdef1234');
+  assert.match(maskApiKey('CHASECK_TEST-abcdef1234'), /••••1234$/);
+
+  const payload = JSON.stringify({ tx_ref: 'll-1', status: 'success' });
+  const sig = createHmac('sha256', 'hook-secret').update(payload).digest('hex');
+  assert.equal(verifyChapaWebhookSignature(payload, sig, 'hook-secret'), true);
+  assert.equal(verifyChapaWebhookSignature(payload, sig, 'wrong-secret'), false);
+
+  const encrypted3des = encryptChapaDirectPayload({ amount: 100 }, '123456789012345678901234');
+  assert.ok(encrypted3des.length > 0);
 });

@@ -22,4 +22,9 @@ export const config = {
   allowDevAuth: process.env.ALLOW_DEV_AUTH === '1' && process.env.NODE_ENV !== 'production',
   adminKey: process.env.ADMIN_KEY ?? '',
   adminSessionSecret: process.env.ADMIN_SESSION_SECRET ?? '',
+  trialDays: Number(process.env.TRIAL_DAYS ?? 14),
+  chapaPublicKey: process.env.CHAPA_PUBLIC_KEY ?? '',
+  chapaSecretKey: process.env.CHAPA_SECRET_KEY ?? '',
+  chapaEncryptionKey: process.env.CHAPA_ENCRYPTION_KEY ?? '',
+  chapaWebhookSecret: process.env.CHAPA_WEBHOOK_SECRET ?? '',
 };

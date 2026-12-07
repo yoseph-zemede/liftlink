@@ -22,6 +22,7 @@ interface UserRow {
 
 interface UserDetail {
   user: UserRow & { language: string; week_start: number };
+  subscription: { status: 'trialing' | 'active' | 'expired'; days_left: number; expires_at: string | null; trial_ends_at: string | null; plan_name: string | null };
   member_profile: { birth_date: string | null; gender: string | null; height_cm: number | null; target_weight_kg: number | null; goals: string[]; experience: string | null; days_per_week: number | null } | null;
   coach_profile: { full_name: string | null; gym_name: string | null; location: string | null; years_experience: number | null; specializations: string[] } | null;
   recent_workouts: { id: string; name: string; started_at: string; ended_at: string; deload: boolean }[];
@@ -51,6 +52,7 @@ export function UsersSupportPanel({ tick, actor }: { tick: number; actor: AdminU
 
   const canSupport = actor.permissions.includes('support_actions');
   const canSuspend = actor.permissions.includes('suspend_users');
+  const canBilling = actor.permissions.includes('manage_billing');
 
   const loadList = () => {
     const p = new URLSearchParams({ filter, limit: '50' });
@@ -72,8 +74,8 @@ export function UsersSupportPanel({ tick, actor }: { tick: number; actor: AdminU
   }, [selectedId, tick]);
 
   async function runAction(
-    action: 'unlock_pin' | 'clear_pin' | 'suspend' | 'unsuspend' | 'set_trainer' | 'set_discoverable' | 'note',
-    extra: { value?: boolean; note?: string } = {},
+    action: 'unlock_pin' | 'clear_pin' | 'suspend' | 'unsuspend' | 'set_trainer' | 'set_discoverable' | 'grant_days' | 'revoke_subscription' | 'note',
+    extra: { value?: boolean; days?: number; note?: string } = {},
   ) {
     if (!selectedId) return;
     if (action === 'clear_pin' && !confirm('Clear this customer’s forgotten PIN? They will be able to open the app without a PIN and set a new one.')) return;
@@ -187,13 +189,32 @@ export function UsersSupportPanel({ tick, actor }: { tick: number; actor: AdminU
                 <span className={`adm-badge ${detail.user.suspended ? 'danger' : 'ok'}`}>
                   {detail.user.suspended ? 'Suspended' : 'Active'}
                 </span>
+                <span className={`adm-badge ${detail.subscription.status === 'active' ? 'ok' : detail.subscription.status === 'expired' ? 'danger' : 'accent'}`}>
+                  {detail.subscription.status === 'active'
+                    ? `Subscribed (${detail.subscription.days_left}d)`
+                    : detail.subscription.status === 'trialing'
+                      ? `Trial (${detail.subscription.days_left}d left)`
+                      : 'Trial expired'}
+                </span>
                 {detail.user.has_pin && <span className="adm-badge accent">PIN enabled</span>}
               </div>
 
-              {(canSupport || canSuspend) && (
+              {(canSupport || canSuspend || canBilling) && (
                 <div className="adm-drawer-sec">
                   <h4>Support & Account Actions</h4>
                   <div className="adm-actions">
+                    {canBilling && (
+                      <>
+                        <button className="adm-btn adm-btn-soft" disabled={busy} onClick={() => runAction('grant_days', { days: 30, note: 'Complimentary +30d grant' })}>
+                          Grant +30 days
+                        </button>
+                        {detail.subscription.status === 'active' && (
+                          <button className="adm-btn adm-btn-warn" disabled={busy} onClick={() => runAction('revoke_subscription')}>
+                            Clear subscription
+                          </button>
+                        )}
+                      </>
+                    )}
                     {canSupport && detail.user.has_pin && (
                       <>
                         <button className="adm-btn adm-btn-soft" disabled={busy} onClick={() => runAction('unlock_pin')}>

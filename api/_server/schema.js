@@ -289,4 +289,68 @@ CREATE TABLE IF NOT EXISTS admin_audit_logs (
   created_at  timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS admin_audit_created_idx ON admin_audit_logs (created_at DESC);
+
+-- Two-week free trial, paid subscriptions, admin-configurable plans, and Chapa billing.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS trial_started_at timestamptz NOT NULL DEFAULT now();
+ALTER TABLE users ADD COLUMN IF NOT EXISTS subscription_expires_at timestamptz;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS subscription_plan_name text;
+
+CREATE TABLE IF NOT EXISTS billing_settings (
+  id                       integer PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  trial_days               smallint NOT NULL DEFAULT 14 CHECK (trial_days BETWEEN 0 AND 365),
+  enforced                 boolean NOT NULL DEFAULT true,
+  chapa_mode               text NOT NULL DEFAULT 'test' CHECK (chapa_mode IN ('test', 'live')),
+  chapa_public_key         text,
+  chapa_secret_enc         text,
+  chapa_encryption_enc     text,
+  chapa_webhook_secret_enc text,
+  updated_at               timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO billing_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS subscription_plans (
+  id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  name           text NOT NULL,
+  description    text,
+  price          numeric(10,2) NOT NULL CHECK (price > 0),
+  currency       text NOT NULL DEFAULT 'ETB',
+  interval_unit  text NOT NULL CHECK (interval_unit IN ('day', 'month', 'year')),
+  interval_count smallint NOT NULL DEFAULT 1 CHECK (interval_count BETWEEN 1 AND 36),
+  badge          text,
+  features       text[] NOT NULL DEFAULT '{}',
+  active         boolean NOT NULL DEFAULT true,
+  sort_order     integer NOT NULL DEFAULT 0,
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  updated_at     timestamptz NOT NULL DEFAULT now()
+);
+
+INSERT INTO subscription_plans (name, description, price, currency, interval_unit, interval_count, badge, features, sort_order)
+SELECT 'Monthly Pro', 'Full access to workouts, video guides, muscle diagrams & coaching', 299.00, 'ETB', 'month', 1, NULL,
+       ARRAY['Unlimited workouts & custom exercises', '18-muscle balance, fatigue & strength analytics', 'Coach sharing & routines'], 1
+WHERE NOT EXISTS (SELECT 1 FROM subscription_plans);
+
+INSERT INTO subscription_plans (name, description, price, currency, interval_unit, interval_count, badge, features, sort_order)
+SELECT 'Annual Pro', 'Best value for year-round training', 2499.00, 'ETB', 'year', 1, 'Save 30%',
+       ARRAY['Everything in Monthly Pro', '12 full months of access', 'Priority support'], 2
+WHERE NOT EXISTS (SELECT 1 FROM subscription_plans WHERE interval_unit = 'year');
+
+CREATE TABLE IF NOT EXISTS payments (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id         uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  plan_id         uuid REFERENCES subscription_plans(id) ON DELETE SET NULL,
+  plan_name       text NOT NULL,
+  tx_ref          text NOT NULL UNIQUE,
+  chapa_ref       text,
+  amount          numeric(10,2) NOT NULL,
+  currency        text NOT NULL,
+  interval_unit   text NOT NULL CHECK (interval_unit IN ('day', 'month', 'year')),
+  interval_count  smallint NOT NULL DEFAULT 1,
+  status          text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'paid', 'failed')),
+  customer_email  text,
+  checkout_url    text,
+  payment_method  text,
+  verified_at     timestamptz,
+  created_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS payments_user_idx ON payments (user_id, created_at DESC);
 `;

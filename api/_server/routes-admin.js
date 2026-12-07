@@ -3,7 +3,10 @@ import { HttpError } from "./access.js";
 import { ADMIN_ROLES, deriveSigningSecret, hashPassword, hasPermission, ROLE_META, signAdminToken, telemetrySnapshot, verifyAdminToken, verifyPassword, verifySetupSecret, } from "./admin.js";
 import { config } from "./config.js";
 import { pool } from "./db.js";
+import { encryptSecret } from "./chapa.js";
 import { categoryFor, mediaKind, mediaUrl, parseYouTubeId } from "./exercise-import.js";
+import { loadBillingRuntime, sanitizeBillingSettings, verifyAndFulfillPayment } from "./routes-billing.js";
+import { computeExtendedExpiry, evaluateSubscriptionAccess } from "./subscription.js";
 const uuid = z.string().uuid();
 const likeEscape = (s) => s.replace(/[\\%_]/g, '\\$&');
 const emailSchema = z.string().trim().toLowerCase().email().max(120);
@@ -142,6 +145,7 @@ export function registerAdminRoutes(app) {
         const needle = q.q ? `%${likeEscape(q.q.replace(/^@/, ''))}%` : null;
         const { rows } = await pool.query(`SELECT u.id, u.telegram_id, u.first_name, u.username, u.unit, u.is_trainer,
               u.onboarded_at, u.discoverable, u.suspended, u.created_at,
+              u.trial_started_at, u.subscription_expires_at, u.subscription_plan_name,
               (u.pin_hash IS NOT NULL) AS has_pin,
               u.pin_failed_attempts, u.pin_locked_until,
               (u.photo IS NOT NULL) AS has_photo, u.photo_updated_at,
@@ -165,11 +169,16 @@ export function registerAdminRoutes(app) {
     app.get('/api/admin/users/:id', async (req) => {
         await requireAdmin(req, 'view_users');
         const { id } = z.object({ id: uuid }).parse(req.params);
-        const userRow = (await pool.query(`SELECT id, telegram_id, first_name, username, language, unit, week_start, is_trainer,
+        const [rt, userQuery] = await Promise.all([
+            loadBillingRuntime(),
+            pool.query(`SELECT id, telegram_id, first_name, username, language, unit, week_start, is_trainer,
                 onboarded_at, discoverable, suspended, created_at,
+                trial_started_at, subscription_expires_at, subscription_plan_name,
                 (pin_hash IS NOT NULL) AS has_pin, pin_failed_attempts, pin_locked_until,
                 (photo IS NOT NULL) AS has_photo, photo_updated_at
-         FROM users WHERE id = $1`, [id])).rows[0];
+         FROM users WHERE id = $1`, [id]),
+        ]);
+        const userRow = userQuery.rows[0];
         if (!userRow)
             throw new HttpError(404, 'User not found');
         const [memberProfile, coachProfile, workouts, links, customExercises, notes] = await Promise.all([
@@ -188,6 +197,7 @@ export function registerAdminRoutes(app) {
         ]);
         return {
             user: userRow,
+            subscription: evaluateSubscriptionAccess(userRow, { trial_days: rt.trial_days, enforced: rt.enforced }),
             member_profile: memberProfile.rows[0] ?? null,
             coach_profile: coachProfile.rows[0] ?? null,
             recent_workouts: workouts.rows,
@@ -199,15 +209,18 @@ export function registerAdminRoutes(app) {
     app.post('/api/admin/users/:id/support', async (req) => {
         const { id } = z.object({ id: uuid }).parse(req.params);
         const b = z.object({
-            action: z.enum(['unlock_pin', 'clear_pin', 'suspend', 'unsuspend', 'set_trainer', 'set_discoverable', 'note']),
+            action: z.enum(['unlock_pin', 'clear_pin', 'suspend', 'unsuspend', 'set_trainer', 'set_discoverable', 'grant_days', 'revoke_subscription', 'note']),
             value: z.boolean().optional(),
+            days: z.number().int().min(1).max(1825).optional(),
             note: z.string().trim().max(500).optional(),
         }).parse(req.body);
         const perm = b.action === 'suspend' || b.action === 'unsuspend' || b.action === 'set_trainer'
             ? 'suspend_users'
-            : 'support_actions';
+            : b.action === 'grant_days' || b.action === 'revoke_subscription'
+                ? 'manage_billing'
+                : 'support_actions';
         const admin = await requireAdmin(req, perm);
-        const target = (await pool.query(`SELECT id, first_name FROM users WHERE id = $1`, [id])).rows[0];
+        const target = (await pool.query(`SELECT id, first_name, subscription_expires_at FROM users WHERE id = $1`, [id])).rows[0];
         if (!target)
             throw new HttpError(404, 'User not found');
         if (b.action === 'unlock_pin') {
@@ -228,12 +241,21 @@ export function registerAdminRoutes(app) {
         else if (b.action === 'set_discoverable') {
             await pool.query(`UPDATE users SET discoverable = $2 WHERE id = $1`, [id, b.value ?? true]);
         }
+        else if (b.action === 'grant_days') {
+            const days = b.days ?? 30;
+            const next = computeExtendedExpiry(target.subscription_expires_at, 'day', days);
+            await pool.query(`UPDATE users SET subscription_expires_at = $2, subscription_plan_name = COALESCE(subscription_plan_name, 'Complimentary') WHERE id = $1`, [id, next.toISOString()]);
+        }
+        else if (b.action === 'revoke_subscription') {
+            await pool.query(`UPDATE users SET subscription_expires_at = NULL, subscription_plan_name = NULL WHERE id = $1`, [id]);
+        }
         else if (b.action === 'note' && !b.note) {
             throw new HttpError(400, 'Enter a support note.');
         }
         await audit(admin, `user_${b.action}`, 'user', id, {
             user_name: target.first_name,
             ...(b.value !== undefined ? { value: b.value } : {}),
+            ...(b.days !== undefined ? { days: b.days } : {}),
             ...(b.note ? { note: b.note } : {}),
         });
         return { ok: true };
@@ -390,6 +412,148 @@ export function registerAdminRoutes(app) {
             throw new HttpError(404, 'Comment not found');
         await audit(admin, 'delete_comment', 'comment', id);
         return reply.code(204).send();
+    });
+    // ---------- subscription billing & Chapa configuration ----------
+    app.get('/api/admin/billing', async (req) => {
+        await requireAdmin(req, 'view_billing');
+        const [rt, plansRes, paymentsRes, statsRes] = await Promise.all([
+            loadBillingRuntime(),
+            pool.query(`SELECT * FROM subscription_plans ORDER BY sort_order, price`),
+            pool.query(`
+        SELECT p.*, u.first_name AS user_name, u.username
+        FROM payments p LEFT JOIN users u ON u.id = p.user_id
+        ORDER BY p.created_at DESC LIMIT 60
+      `),
+            pool.query(`
+        SELECT
+          (SELECT count(*)::int FROM users WHERE subscription_expires_at IS NOT NULL AND subscription_expires_at > now()) AS paid_subscribers,
+          (SELECT count(*)::int FROM payments WHERE status = 'paid') AS paid_transactions,
+          COALESCE((SELECT sum(amount) FROM payments WHERE status = 'paid'), 0)::numeric(12,2) AS total_revenue
+      `),
+        ]);
+        return {
+            settings: sanitizeBillingSettings(rt),
+            plans: plansRes.rows,
+            payments: paymentsRes.rows,
+            metrics: statsRes.rows[0],
+        };
+    });
+    app.put('/api/admin/billing/settings', async (req) => {
+        const admin = await requireAdmin(req, 'manage_billing');
+        const b = z.object({
+            trial_days: z.number().int().min(0).max(365).optional(),
+            enforced: z.boolean().optional(),
+            chapa_mode: z.enum(['test', 'live']).optional(),
+            chapa_public_key: z.string().trim().max(200).nullish(),
+            chapa_secret_key: z.string().trim().max(200).optional(),
+            chapa_encryption_key: z.string().trim().max(200).optional(),
+            chapa_webhook_secret: z.string().trim().max(200).optional(),
+        }).parse(req.body);
+        const encSecret = b.chapa_secret_key ? encryptSecret(b.chapa_secret_key, secret) : null;
+        const encCrypt = b.chapa_encryption_key ? encryptSecret(b.chapa_encryption_key, secret) : null;
+        const encHook = b.chapa_webhook_secret ? encryptSecret(b.chapa_webhook_secret, secret) : null;
+        await pool.query(`INSERT INTO billing_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING`);
+        await pool.query(`UPDATE billing_settings SET
+         trial_days = COALESCE($1, trial_days),
+         enforced = COALESCE($2, enforced),
+         chapa_mode = COALESCE($3, chapa_mode),
+         chapa_public_key = CASE WHEN $4 THEN $5 ELSE chapa_public_key END,
+         chapa_secret_enc = COALESCE($6, chapa_secret_enc),
+         chapa_encryption_enc = COALESCE($7, chapa_encryption_enc),
+         chapa_webhook_secret_enc = COALESCE($8, chapa_webhook_secret_enc),
+         updated_at = now()
+       WHERE id = 1`, [
+            b.trial_days ?? null,
+            b.enforced ?? null,
+            b.chapa_mode ?? null,
+            b.chapa_public_key !== undefined,
+            b.chapa_public_key || null,
+            encSecret,
+            encCrypt,
+            encHook,
+        ]);
+        await audit(admin, 'update_billing_settings', 'billing_settings', '1', {
+            ...(b.trial_days !== undefined ? { trial_days: b.trial_days } : {}),
+            ...(b.enforced !== undefined ? { enforced: b.enforced } : {}),
+            ...(b.chapa_mode ? { chapa_mode: b.chapa_mode } : {}),
+            ...(b.chapa_public_key !== undefined ? { updated_public_key: true } : {}),
+            ...(encSecret ? { updated_secret_key: true } : {}),
+            ...(encCrypt ? { updated_encryption_key: true } : {}),
+            ...(encHook ? { updated_webhook_secret: true } : {}),
+        });
+        return sanitizeBillingSettings(await loadBillingRuntime());
+    });
+    const planBody = z.object({
+        name: z.string().trim().min(2).max(60),
+        description: z.string().trim().max(240).nullish(),
+        price: z.number().positive().max(1_000_000),
+        currency: z.enum(['ETB', 'USD']).default('ETB'),
+        interval_unit: z.enum(['day', 'month', 'year']),
+        interval_count: z.number().int().min(1).max(36).default(1),
+        badge: z.string().trim().max(40).nullish(),
+        features: z.array(z.string().trim().min(1).max(100)).max(10).default([]),
+        active: z.boolean().default(true),
+        sort_order: z.number().int().min(0).max(999).default(0),
+    });
+    app.post('/api/admin/billing/plans', async (req, reply) => {
+        const admin = await requireAdmin(req, 'manage_billing');
+        const b = planBody.parse(req.body);
+        const { rows } = await pool.query(`INSERT INTO subscription_plans (name, description, price, currency, interval_unit, interval_count, badge, features, active, sort_order)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       RETURNING *`, [b.name, b.description || null, b.price, b.currency, b.interval_unit, b.interval_count, b.badge || null, b.features, b.active, b.sort_order]);
+        await audit(admin, 'create_plan', 'subscription_plan', rows[0].id, { name: b.name, price: b.price, currency: b.currency });
+        return reply.code(201).send(rows[0]);
+    });
+    app.patch('/api/admin/billing/plans/:id', async (req) => {
+        const admin = await requireAdmin(req, 'manage_billing');
+        const { id } = z.object({ id: uuid }).parse(req.params);
+        const b = planBody.partial().parse(req.body);
+        const { rows } = await pool.query(`UPDATE subscription_plans SET
+         name = COALESCE($2, name),
+         description = CASE WHEN $3 THEN $4 ELSE description END,
+         price = COALESCE($5, price),
+         currency = COALESCE($6, currency),
+         interval_unit = COALESCE($7, interval_unit),
+         interval_count = COALESCE($8, interval_count),
+         badge = CASE WHEN $9 THEN $10 ELSE badge END,
+         features = COALESCE($11, features),
+         active = COALESCE($12, active),
+         sort_order = COALESCE($13, sort_order),
+         updated_at = now()
+       WHERE id = $1
+       RETURNING *`, [
+            id,
+            b.name ?? null,
+            b.description !== undefined, b.description || null,
+            b.price ?? null,
+            b.currency ?? null,
+            b.interval_unit ?? null,
+            b.interval_count ?? null,
+            b.badge !== undefined, b.badge || null,
+            b.features ?? null,
+            b.active ?? null,
+            b.sort_order ?? null,
+        ]);
+        if (!rows[0])
+            throw new HttpError(404, 'Plan not found');
+        await audit(admin, 'update_plan', 'subscription_plan', id, { name: rows[0].name, price: rows[0].price, active: rows[0].active });
+        return rows[0];
+    });
+    app.delete('/api/admin/billing/plans/:id', async (req, reply) => {
+        const admin = await requireAdmin(req, 'manage_billing');
+        const { id } = z.object({ id: uuid }).parse(req.params);
+        const r = await pool.query(`DELETE FROM subscription_plans WHERE id = $1`, [id]);
+        if (!r.rowCount)
+            throw new HttpError(404, 'Plan not found');
+        await audit(admin, 'delete_plan', 'subscription_plan', id);
+        return reply.code(204).send();
+    });
+    app.post('/api/admin/billing/payments/:txRef/verify', async (req) => {
+        const admin = await requireAdmin(req, 'manage_billing');
+        const { txRef } = z.object({ txRef: z.string().trim().min(6).max(120) }).parse(req.params);
+        const res = await verifyAndFulfillPayment(txRef);
+        await audit(admin, 'verify_payment_manual', 'payment', txRef, res);
+        return res;
     });
     // ---------- developer & system diagnostics ----------
     app.get('/api/admin/system', async (req) => {

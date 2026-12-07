@@ -12,13 +12,15 @@ import { activeLink, assertCanView, HttpError } from "./access.js";
 import { registerLibraryRoutes } from "./routes-library.js";
 import { registerPeopleRoutes } from "./routes-people.js";
 import { registerAdminRoutes } from "./routes-admin.js";
+import { loadBillingRuntime, registerBillingRoutes } from "./routes-billing.js";
 import { recordTelemetry } from "./admin.js";
+import { evaluateSubscriptionAccess, isSubscriptionBypassPath } from "./subscription.js";
 import { canStopBeingTrainer, cleanGymName, cleanLocation, ProfileError } from "./profile.js";
 import { decodeJpeg, MAX_IMAGE_BYTES, MAX_PHOTOS_PER_USER, MAX_THUMB_BYTES } from "./photos.js";
 import { bestOf, detectPrs, progressByWorkout, workoutVolume } from "./training.js";
 import { computeWeekStreaks, RANGE_DAYS, summarizeMuscles } from "./analytics.js";
 import { categoryFor, parseYouTubeId } from "./exercise-import.js";
-const USER_COLUMNS = 'id, telegram_id, first_name, username, language, unit, week_start, is_trainer, gym_name, location, onboarded_at, discoverable, suspended, (photo IS NOT NULL) AS has_photo, photo_updated_at, (pin_hash IS NOT NULL) AS has_pin';
+const USER_COLUMNS = 'id, telegram_id, first_name, username, language, unit, week_start, is_trainer, gym_name, location, onboarded_at, discoverable, suspended, trial_started_at, subscription_expires_at, subscription_plan_name, created_at, (photo IS NOT NULL) AS has_photo, photo_updated_at, (pin_hash IS NOT NULL) AS has_pin';
 /** Runs a profile check and turns its error into a 400 the app can show. */
 function checked(fn) {
     try {
@@ -238,9 +240,13 @@ export function buildApp() {
             recordTelemetry(req.method, req.url, reply.statusCode, reply.elapsedTime);
         }
     });
-    // Every user /api route requires a valid Telegram identity (admin routes use Bearer token auth).
+    // Every user /api route requires a valid Telegram identity (admin and webhook routes handle their own verification).
     app.addHook('preHandler', async (req) => {
-        if (!req.url.startsWith('/api/') || req.url === '/api/health' || req.url.startsWith('/api/admin/') || req.url === '/api/admin')
+        if (!req.url.startsWith('/api/')
+            || req.url === '/api/health'
+            || req.url.startsWith('/api/admin/')
+            || req.url === '/api/admin'
+            || req.url.startsWith('/api/webhooks/'))
             return;
         let tg;
         const devUser = req.headers['x-dev-user'];
@@ -270,14 +276,29 @@ export function buildApp() {
         req.user = rows[0];
         if (req.user.suspended)
             throw new HttpError(403, 'This account has been suspended. Contact support.');
+        if (!isSubscriptionBypassPath(req.url)) {
+            const rt = await loadBillingRuntime();
+            const access = evaluateSubscriptionAccess(req.user, { trial_days: rt.trial_days, enforced: rt.enforced });
+            if (!access.access_allowed) {
+                throw new HttpError(402, `Your ${access.trial_days}-day free trial has ended. Subscribe to continue using LiftLink.`);
+            }
+        }
     });
     // ----- profile -----
     app.get('/api/me', async (req) => {
-        const { rows } = await pool.query(`SELECT (SELECT count(*) FROM coach_links WHERE trainer_id = $1 AND status = 'active')::int AS clients,
-              (SELECT count(*) FROM coach_links WHERE trainee_id = $1 AND status = 'active')::int AS trainers,
-              (SELECT count(*) FROM coach_links WHERE trainee_id = $1 AND status = 'invited')::int AS invitations,
-              EXISTS (SELECT 1 FROM member_profiles WHERE user_id = $1) AS has_profile`, [req.user.id]);
-        return { user: req.user, ...rows[0], startParam: req.startParam ?? null };
+        const [{ rows }, rt] = await Promise.all([
+            pool.query(`SELECT (SELECT count(*) FROM coach_links WHERE trainer_id = $1 AND status = 'active')::int AS clients,
+                (SELECT count(*) FROM coach_links WHERE trainee_id = $1 AND status = 'active')::int AS trainers,
+                (SELECT count(*) FROM coach_links WHERE trainee_id = $1 AND status = 'invited')::int AS invitations,
+                EXISTS (SELECT 1 FROM member_profiles WHERE user_id = $1) AS has_profile`, [req.user.id]),
+            loadBillingRuntime(),
+        ]);
+        return {
+            user: req.user,
+            ...rows[0],
+            startParam: req.startParam ?? null,
+            subscription: evaluateSubscriptionAccess(req.user, { trial_days: rt.trial_days, enforced: rt.enforced }),
+        };
     });
     // First-run setup: role and unit. Gym and location are optional (moved to Coach profile).
     app.post('/api/onboarding', async (req) => {
@@ -292,7 +313,7 @@ export function buildApp() {
         const gym = b.gym_name?.trim() ? checked(() => cleanGymName(b.gym_name)) : null;
         const location = b.location?.trim() ? checked(() => cleanLocation(b.location)) : null;
         const { rows } = await pool.query(`UPDATE users SET is_trainer = $2, gym_name = COALESCE($3, gym_name), location = COALESCE($4, location),
-              unit = $5, onboarded_at = COALESCE(onboarded_at, now())
+              unit = $5, onboarded_at = COALESCE(onboarded_at, now()), trial_started_at = COALESCE(trial_started_at, now())
        WHERE id = $1 RETURNING ${USER_COLUMNS}`, [req.user.id, b.is_trainer, gym, location, b.unit]);
         return rows[0];
     });
@@ -742,6 +763,7 @@ export function buildApp() {
     });
     registerLibraryRoutes(app);
     registerPeopleRoutes(app);
+    registerBillingRoutes(app);
     registerAdminRoutes(app);
     // ----- built web app (single origin, so one tunnel is enough) -----
     app.setNotFoundHandler(async (req, reply) => {

@@ -8,6 +8,8 @@ export type AdminPermission =
   | 'moderate_content'
   | 'manage_exercises'
   | 'view_telemetry'
+  | 'view_billing'
+  | 'manage_billing'
   | 'manage_team'
   | 'view_audit';
 
