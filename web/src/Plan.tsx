@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { Picker, type Exercise } from './Picker';
-import { Empty, PageHead } from './ui';
+import { Empty, PageHead, revealAndFocus } from './ui';
 import { ExerciseBrowser } from './Library';
 import type { Routine, SetType } from './draft';
 
@@ -36,36 +36,68 @@ export function Editor({ initial, onClose }: { initial: Editing; onClose: (saved
   const [ed, setEd] = useState<Editing>(initial);
   const [picking, setPicking] = useState(false);
   const [err, setErr] = useState('');
+  const [fieldErr, setFieldErr] = useState<{
+    name?: string;
+    exercises?: string;
+    exIdx?: number;
+    exField?: 'rest' | 'step' | 'reps' | 'repMin';
+    exMsg?: string;
+  }>({});
   const [saving, setSaving] = useState(false);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const addExRef = useRef<HTMLButtonElement>(null);
+  const exCardRefs = useRef<(HTMLDivElement | null)[]>([]);
   const update = (fn: (e: Editing) => void) => setEd((cur) => { const c = structuredClone(cur); fn(c); return c; });
 
   async function save() {
-    if (!ed.name.trim()) { setErr('Give the routine a name.'); return; }
-    if (ed.exercises.length === 0) { setErr('Add at least one exercise.'); return; }
-    for (const e of ed.exercises) {
+    setErr('');
+    if (!ed.name.trim()) {
+      setFieldErr({ name: 'Give the routine a name.' });
+      revealAndFocus(nameRef.current);
+      return;
+    }
+    if (ed.exercises.length === 0) {
+      setFieldErr({ exercises: 'Add at least one exercise.' });
+      revealAndFocus(addExRef.current);
+      return;
+    }
+    for (let i = 0; i < ed.exercises.length; i++) {
+      const e = ed.exercises[i];
       const rest = num(e.rest);
       if (rest != null && (!Number.isInteger(rest) || rest < 0 || rest > 900)) {
-        setErr(`${e.name}: rest must be a whole number of seconds between 0 and 900.`);
+        setFieldErr({ exIdx: i, exField: 'rest', exMsg: 'Rest must be a whole number of seconds between 0 and 900.' });
+        revealAndFocus(exCardRefs.current[i]);
         return;
       }
       if (e.prog === 'none') continue;
       const step = num(e.step);
       if (step == null || step <= 0 || step > 100) {
-        setErr(`${e.name}: enter a positive weight increment (up to 100).`);
+        setFieldErr({ exIdx: i, exField: 'step', exMsg: 'Enter a positive weight increment (up to 100).' });
+        revealAndFocus(exCardRefs.current[i]);
         return;
       }
       const working = e.sets.filter((s) => s.set_type !== 'warmup');
       if (working.length === 0 || working.some((s) => { const r = num(s.reps); return r == null || !Number.isInteger(r) || r < 1; })) {
-        setErr(`${e.name}: enter target reps for every working set to use automatic progression.`);
+        setFieldErr({ exIdx: i, exField: 'reps', exMsg: 'Enter target reps for every working set to use automatic progression.' });
+        revealAndFocus(exCardRefs.current[i]);
         return;
       }
       if (e.prog === 'double') {
         const low = num(e.repMin);
         const top = Math.max(0, ...working.map((s) => num(s.reps) ?? 0));
-        if (low == null || !Number.isInteger(low) || low < 1) { setErr(`${e.name}: enter the lowest reps for the rep range.`); return; }
-        if (top <= low) { setErr(`${e.name}: the reps in each set are the top of the range, so they must be higher than ${low}.`); return; }
+        if (low == null || !Number.isInteger(low) || low < 1) {
+          setFieldErr({ exIdx: i, exField: 'repMin', exMsg: 'Enter the lowest reps for the rep range.' });
+          revealAndFocus(exCardRefs.current[i]);
+          return;
+        }
+        if (top <= low) {
+          setFieldErr({ exIdx: i, exField: 'repMin', exMsg: `The reps in each set are the top of the range, so they must be higher than ${low}.` });
+          revealAndFocus(exCardRefs.current[i]);
+          return;
+        }
       }
     }
+    setFieldErr({});
     const body = {
       name: ed.name.trim(),
       weekday: ed.weekday,
@@ -88,6 +120,7 @@ export function Editor({ initial, onClose }: { initial: Editing; onClose: (saved
 
   const add = (e: Exercise) => {
     setPicking(false);
+    setFieldErr((cur) => ({ ...cur, exercises: undefined }));
     update((d) => { d.exercises.push({ exercise_id: e.id, name: e.name, kind: e.kind, rest: '', prog: 'none', step: '2.5', repMin: '', sets: [1, 2, 3].map(() => ({ set_type: 'normal' as const, reps: '', weight: '' })) }); });
   };
   const move = (i: number, by: number) => update((d) => { const [x] = d.exercises.splice(i, 1); d.exercises.splice(i + by, 0, x); });
@@ -95,7 +128,19 @@ export function Editor({ initial, onClose }: { initial: Editing; onClose: (saved
   return (
     <section>
       <div className="row"><button className="ghost" onClick={() => onClose(false)}>Cancel</button></div>
-      <input className="title" placeholder="Routine name, e.g. Push A" value={ed.name} onChange={(e) => update((d) => { d.name = e.target.value; })} aria-label="Routine name" />
+      <input
+        ref={nameRef}
+        className={`title${fieldErr.name ? ' input-err' : ''}`}
+        placeholder="Routine name, e.g. Push A"
+        value={ed.name}
+        onChange={(e) => {
+          update((d) => { d.name = e.target.value; });
+          if (fieldErr.name && e.target.value.trim()) setFieldErr((cur) => ({ ...cur, name: undefined }));
+        }}
+        aria-label="Routine name"
+        aria-invalid={Boolean(fieldErr.name)}
+      />
+      {fieldErr.name && <p className="field-err" role="alert">{fieldErr.name}</p>}
 
       <p className="muted">Day (optional)</p>
       <div className="chips" role="group" aria-label="Day of the week">
@@ -104,53 +149,108 @@ export function Editor({ initial, onClose }: { initial: Editing; onClose: (saved
         ))}
       </div>
 
-      {ed.exercises.map((ex, i) => (
-        <div className="card" key={ex.exercise_id + i}>
-          <h3>{ex.name}</h3>
-          <div className="plan-set head-row" aria-hidden="true"><span>Set</span><span>Reps</span><span>Weight</span><span /></div>
-          {ex.sets.map((s, j) => (
-            <div className="plan-set" key={j}>
-              <button className={`n ${s.set_type === 'warmup' ? 'warm' : ''}`} aria-label={`Set ${j + 1}, ${s.set_type === 'warmup' ? 'warm-up' : 'working'}. Tap to switch`}
-                onClick={() => update((d) => { d.exercises[i].sets[j].set_type = s.set_type === 'warmup' ? 'normal' : 'warmup'; })}>{s.set_type === 'warmup' ? 'W' : j + 1}</button>
-              <input inputMode="numeric" placeholder="reps" value={s.reps} aria-label={`Set ${j + 1} target reps`} onChange={(e) => update((d) => { d.exercises[i].sets[j].reps = e.target.value; })} />
-              <input inputMode="decimal" placeholder="optional" value={s.weight} aria-label={`Set ${j + 1} target weight`} onChange={(e) => update((d) => { d.exercises[i].sets[j].weight = e.target.value; })} />
-              <button className="ghost" aria-label={`Remove set ${j + 1}`} onClick={() => update((d) => { d.exercises[i].sets.splice(j, 1); })}>✕</button>
-            </div>
-          ))}
-          <div className="row">
-            <button className="ghost" onClick={() => update((d) => { const l = d.exercises[i].sets.at(-1); d.exercises[i].sets.push({ set_type: 'normal', reps: l?.reps ?? '', weight: l?.weight ?? '' }); })}>Add set</button>
-            <label className="inline">Rest <input inputMode="numeric" className="narrow" placeholder="90" value={ex.rest} aria-label="Rest seconds" onChange={(e) => update((d) => { d.exercises[i].rest = e.target.value; })} /> s</label>
-          </div>
-          {ex.kind === 'weights' && (
-            <>
-              <div className="row">
-                <select value={ex.prog} aria-label="Automatic progression" onChange={(e) => update((d) => { d.exercises[i].prog = e.target.value as Prog; })}>
-                  <option value="none">No automatic progression</option>
-                  <option value="linear">Add weight when all reps are hit</option>
-                  <option value="double">Rep range: add weight at the top</option>
-                </select>
+      {ed.exercises.map((ex, i) => {
+        const exErr = fieldErr.exIdx === i ? fieldErr : null;
+        return (
+          <div className="card" key={ex.exercise_id + i} ref={(el) => { exCardRefs.current[i] = el; }}>
+            <h3>{ex.name}</h3>
+            <div className="plan-set head-row" aria-hidden="true"><span>Set</span><span>Reps</span><span>Weight</span><span /></div>
+            {ex.sets.map((s, j) => (
+              <div className="plan-set" key={j}>
+                <button className={`n ${s.set_type === 'warmup' ? 'warm' : ''}`} aria-label={`Set ${j + 1}, ${s.set_type === 'warmup' ? 'warm-up' : 'working'}. Tap to switch`}
+                  onClick={() => update((d) => { d.exercises[i].sets[j].set_type = s.set_type === 'warmup' ? 'normal' : 'warmup'; })}>{s.set_type === 'warmup' ? 'W' : j + 1}</button>
+                <input
+                  inputMode="numeric"
+                  placeholder="reps"
+                  className={exErr?.exField === 'reps' && s.set_type !== 'warmup' && !s.reps.trim() ? 'input-err' : undefined}
+                  value={s.reps}
+                  aria-label={`Set ${j + 1} target reps`}
+                  onChange={(e) => {
+                    update((d) => { d.exercises[i].sets[j].reps = e.target.value; });
+                    if (exErr?.exField === 'reps') setFieldErr((cur) => ({ ...cur, exIdx: undefined, exField: undefined, exMsg: undefined }));
+                  }}
+                />
+                <input inputMode="decimal" placeholder="optional" value={s.weight} aria-label={`Set ${j + 1} target weight`} onChange={(e) => update((d) => { d.exercises[i].sets[j].weight = e.target.value; })} />
+                <button className="ghost" aria-label={`Remove set ${j + 1}`} onClick={() => update((d) => { d.exercises[i].sets.splice(j, 1); })}>✕</button>
               </div>
-              {ex.prog !== 'none' && (
+            ))}
+            <div className="row">
+              <button className="ghost" onClick={() => update((d) => { const l = d.exercises[i].sets.at(-1); d.exercises[i].sets.push({ set_type: 'normal', reps: l?.reps ?? '', weight: l?.weight ?? '' }); })}>Add set</button>
+              <label className="inline">
+                Rest
+                <input
+                  inputMode="numeric"
+                  className={`narrow${exErr?.exField === 'rest' ? ' input-err' : ''}`}
+                  placeholder="90"
+                  value={ex.rest}
+                  aria-label="Rest seconds"
+                  onChange={(e) => {
+                    update((d) => { d.exercises[i].rest = e.target.value; });
+                    if (exErr?.exField === 'rest') setFieldErr((cur) => ({ ...cur, exIdx: undefined, exField: undefined, exMsg: undefined }));
+                  }}
+                /> s
+              </label>
+            </div>
+            {ex.kind === 'weights' && (
+              <>
                 <div className="row">
-                  <label className="inline">Add <input inputMode="decimal" className="narrow" value={ex.step} aria-label="Weight to add" onChange={(e) => update((d) => { d.exercises[i].step = e.target.value; })} /></label>
-                  {ex.prog === 'double' && (
-                    <label className="inline">From <input inputMode="numeric" className="narrow" value={ex.repMin} aria-label="Lowest reps in the range" onChange={(e) => update((d) => { d.exercises[i].repMin = e.target.value; })} /> reps</label>
-                  )}
+                  <select value={ex.prog} aria-label="Automatic progression" onChange={(e) => {
+                    update((d) => { d.exercises[i].prog = e.target.value as Prog; });
+                    if (exErr) setFieldErr((cur) => ({ ...cur, exIdx: undefined, exField: undefined, exMsg: undefined }));
+                  }}>
+                    <option value="none">No automatic progression</option>
+                    <option value="linear">Add weight when all reps are hit</option>
+                    <option value="double">Rep range: add weight at the top</option>
+                  </select>
                 </div>
-              )}
-              {ex.prog === 'double' && <p className="muted">Type the top of the range as the reps for each set (for example 12). When you reach it on every set, the weight goes up and the reps start again at the lowest number.</p>}
-            </>
-          )}
-          <div className="row">
-            <button className="ghost" disabled={i === 0} onClick={() => move(i, -1)} aria-label="Move up">Up</button>
-            <button className="ghost" disabled={i === ed.exercises.length - 1} onClick={() => move(i, 1)} aria-label="Move down">Down</button>
-            <button className="ghost danger" onClick={() => update((d) => { d.exercises.splice(i, 1); })}>Remove</button>
+                {ex.prog !== 'none' && (
+                  <div className="row">
+                    <label className="inline">
+                      Add
+                      <input
+                        inputMode="decimal"
+                        className={`narrow${exErr?.exField === 'step' ? ' input-err' : ''}`}
+                        value={ex.step}
+                        aria-label="Weight to add"
+                        onChange={(e) => {
+                          update((d) => { d.exercises[i].step = e.target.value; });
+                          if (exErr?.exField === 'step') setFieldErr((cur) => ({ ...cur, exIdx: undefined, exField: undefined, exMsg: undefined }));
+                        }}
+                      />
+                    </label>
+                    {ex.prog === 'double' && (
+                      <label className="inline">
+                        From
+                        <input
+                          inputMode="numeric"
+                          className={`narrow${exErr?.exField === 'repMin' ? ' input-err' : ''}`}
+                          value={ex.repMin}
+                          aria-label="Lowest reps in the range"
+                          onChange={(e) => {
+                            update((d) => { d.exercises[i].repMin = e.target.value; });
+                            if (exErr?.exField === 'repMin') setFieldErr((cur) => ({ ...cur, exIdx: undefined, exField: undefined, exMsg: undefined }));
+                          }}
+                        /> reps
+                      </label>
+                    )}
+                  </div>
+                )}
+                {ex.prog === 'double' && <p className="muted">Type the top of the range as the reps for each set (for example 12). When you reach it on every set, the weight goes up and the reps start again at the lowest number.</p>}
+              </>
+            )}
+            {exErr?.exMsg && <p className="field-err" role="alert">{exErr.exMsg}</p>}
+            <div className="row">
+              <button className="ghost" disabled={i === 0} onClick={() => move(i, -1)} aria-label="Move up">Up</button>
+              <button className="ghost" disabled={i === ed.exercises.length - 1} onClick={() => move(i, 1)} aria-label="Move down">Down</button>
+              <button className="ghost danger" onClick={() => update((d) => { d.exercises.splice(i, 1); })}>Remove</button>
+            </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
 
-      <button className="secondary" onClick={() => setPicking(true)}>Add exercise</button>
-      {err && <p className="notice">{err}</p>}
+      <button ref={addExRef} className="secondary" onClick={() => setPicking(true)}>Add exercise</button>
+      {fieldErr.exercises && <p className="field-err" role="alert">{fieldErr.exercises}</p>}
+      {err && <p className="notice" role="alert">{err}</p>}
       <button className="primary" disabled={saving} onClick={save}>{saving ? 'Saving…' : 'Save routine'}</button>
       {picking && <Picker onClose={() => setPicking(false)} onPick={add} />}
     </section>

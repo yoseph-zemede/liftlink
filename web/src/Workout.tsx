@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { api, haptic } from './api';
 import { type ExerciseDetail, MediaPlayer } from './Library';
 import { MuscleDiagram, type MuscleDatum, type MuscleId } from './MuscleDiagram';
@@ -13,7 +13,7 @@ import { describePlates, platesFor } from './plates';
 import {
   flushPending, loadDiagramPref, loadDraft, loadPlates, loadTrainingPrefs, pendingCount, queueWorkout, saveDraft,
 } from './store';
-import { Empty, PageHead } from './ui';
+import { Empty, PageHead, revealAndFocus } from './ui';
 import {
   isExerciseDone, nextExerciseAfterCheck, SESSION_SCENARIOS, summarizeSessionMuscles,
   type SessionExerciseStatInput,
@@ -90,7 +90,10 @@ export function Workout({ user }: { user: User }) {
   const [result, setResult] = useState<Result | null>(null);
   const [rest, setRest] = useState<Rest | null>(null);
   const [status, setStatus] = useState('');
+  const [nameErr, setNameErr] = useState('');
+  const [finishErr, setFinishErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const nameRef = useRef<HTMLInputElement>(null);
   const [deload, setDeload] = useState(false);
   const [focus, setFocus] = useState<{ i: number; j: number } | null>(null);
   const [activeIdx, setActiveIdx] = useState(() => {
@@ -182,8 +185,14 @@ export function Workout({ user }: { user: User }) {
 
   async function finish() {
     if (!draft) return;
+    if (!draft.name.trim()) {
+      setNameErr('Give this workout a name.');
+      revealAndFocus(nameRef.current);
+      return;
+    }
     const sum = summarize(draft);
-    if (sum.sets === 0) { setStatus('Tick at least one set as done first.'); return; }
+    if (sum.sets === 0) { setFinishErr('Tick at least one set as done first.'); return; }
+    setNameErr(''); setFinishErr('');
     const names = Object.fromEntries(draft.exercises.map((e) => [e.exercise_id, e.name]));
 
     // Ensure exercise muscle details are available for the post-workout muscle diagram when online.
@@ -251,6 +260,7 @@ export function Workout({ user }: { user: User }) {
       setStatus('');
       return;
     }
+    setFinishErr('');
 
     const mode = trainingPrefs.sessionMode;
     const transition = nextExerciseAfterCheck(nextDraft.exercises, i, mode);
@@ -555,9 +565,21 @@ export function Workout({ user }: { user: User }) {
   return (
     <section className="active">
       <div className="active-head">
-        <input className="title" value={draft.name} onChange={(e) => update((d) => { d.name = e.target.value; })} aria-label="Workout name" />
+        <input
+          ref={nameRef}
+          className={`title${nameErr ? ' input-err' : ''}`}
+          placeholder="Workout name, e.g. Upper Body"
+          value={draft.name}
+          onChange={(e) => {
+            update((d) => { d.name = e.target.value; });
+            if (nameErr && e.target.value.trim()) setNameErr('');
+          }}
+          aria-label="Workout name"
+          aria-invalid={Boolean(nameErr)}
+        />
         <span className="elapsed" role="timer" aria-label="Time spent">{mmss(elapsed)}</span>
       </div>
+      {nameErr && <p className="field-err" role="alert">{nameErr}</p>}
       <div className="progress" role="progressbar" aria-label="Sets completed" aria-valuemin={0} aria-valuemax={totalSets} aria-valuenow={sum.sets}>
         <span style={{ width: `${totalSets ? (sum.sets / totalSets) * 100 : 0}%` }} />
       </div>
@@ -650,6 +672,7 @@ export function Workout({ user }: { user: User }) {
 
       <button className="secondary" onClick={() => setPicking(true)}>Add exercise</button>
       {status && <p className="notice" role="status">{status}</p>}
+      {finishErr && <p className="notice" role="alert">{finishErr}</p>}
       <button className="primary" onClick={finish}>Finish workout</button>
       <button className="ghost danger" onClick={() => { if (confirm('Discard this workout?')) { setDraft(null); setRest(null); setExCelebrate(null); } }}>Discard workout</button>
 

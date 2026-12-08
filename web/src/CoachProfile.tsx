@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { FORMAT_LABELS, SPECIALIZATION_LABELS } from './fitness';
 import { toJpegBase64, UserAvatar } from './Photos';
 import { placeLine } from './home';
+import { revealAndFocus } from './ui';
 
 interface Qualification { title: string; issuer: string | null; year: number | null }
 export interface CoachData {
@@ -165,8 +166,11 @@ export function CoachProfileEditor({ userId, name, onClose, onSaved, onPhotoChan
   const [d, setD] = useState<EditorLoaded | null>(null);
   const [f, setF] = useState<{ full_name: string; gym_name: string; location: string; bio: string; specializations: string[]; expertise: string; years: string; approach: string; languages: string; formats: string[]; availability: string; quals: { title: string; issuer: string; year: string }[] } | null>(null);
   const [err, setErr] = useState('');
+  const [photoErr, setPhotoErr] = useState('');
+  const [yearsErr, setYearsErr] = useState('');
   const [busy, setBusy] = useState(false);
   const [photoVersion, setPhotoVersion] = useState(0);
+  const yearsRef = useRef<HTMLInputElement>(null);
 
   const load = () => api<EditorLoaded>('/coach/profile').then((x) => {
     setD(x);
@@ -185,7 +189,16 @@ export function CoachProfileEditor({ userId, name, onClose, onSaved, onPhotoChan
   const list = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
 
   async function save() {
-    setBusy(true); setErr('');
+    setErr(''); setYearsErr('');
+    if (f!.years.trim()) {
+      const y = Number(f!.years.trim());
+      if (!Number.isInteger(y) || y < 0 || y > 80) {
+        setYearsErr('Enter whole years between 0 and 80.');
+        revealAndFocus(yearsRef.current);
+        return;
+      }
+    }
+    setBusy(true);
     try {
       await api('/coach/profile', { method: 'PUT', body: { full_name: f!.full_name, gym_name: f!.gym_name, location: f!.location, bio: f!.bio, specializations: f!.specializations, expertise: list(f!.expertise), years_experience: f!.years, approach: f!.approach, languages: list(f!.languages), formats: f!.formats, availability: f!.availability, qualifications: f!.quals } });
       onSaved();
@@ -193,13 +206,13 @@ export function CoachProfileEditor({ userId, name, onClose, onSaved, onPhotoChan
   }
   async function pickPhoto(file: File | undefined) {
     if (!file) return;
-    setErr('');
+    setPhotoErr('');
     try {
       await api('/me/photo', { method: 'PUT', body: { image_base64: await toJpegBase64(file, 400, 0.8) } });
       setPhotoVersion((v) => v + 1);
       await load();
       onPhotoChange?.();
-    } catch (e) { setErr((e as Error).message); }
+    } catch (e) { setPhotoErr((e as Error).message); }
   }
 
   return (
@@ -214,12 +227,13 @@ export function CoachProfileEditor({ userId, name, onClose, onSaved, onPhotoChan
           <input id="coach-photo" type="file" accept="image/*" hidden onChange={(e) => void pickPhoto(e.target.files?.[0])} />
           <button className="secondary fit" onClick={() => document.getElementById('coach-photo')?.click()}>{d.has_photo ? 'Change picture' : 'Add a picture'}</button>
           {d.has_photo && <button className="ghost danger" onClick={async () => {
-            setErr('');
+            setPhotoErr('');
             try { await api('/me/photo', { method: 'DELETE' }); setPhotoVersion((v) => v + 1); await load(); onPhotoChange?.(); }
-            catch (e) { setErr((e as Error).message); }
+            catch (e) { setPhotoErr((e as Error).message); }
           }}>Remove</button>}
         </div>
       </div>
+      {photoErr && <p className="field-err" role="alert">{photoErr}</p>}
 
       <label className="field"><span>Full name</span><input value={f.full_name} maxLength={80} placeholder="The name clients will see" onChange={(e) => set('full_name', e.target.value)} /></label>
       <div className="two">
@@ -246,7 +260,17 @@ export function CoachProfileEditor({ userId, name, onClose, onSaved, onPhotoChan
       <button className="ghost" onClick={() => set('quals', [...f.quals, { title: '', issuer: '', year: '' }])}>Add a qualification</button>
 
       <div className="two">
-        <label className="field half"><span>Years of experience</span><input inputMode="numeric" value={f.years} onChange={(e) => set('years', e.target.value)} /></label>
+        <label className="field half">
+          <span>Years of experience</span>
+          <input
+            ref={yearsRef}
+            className={yearsErr ? 'input-err' : undefined}
+            inputMode="numeric"
+            value={f.years}
+            onChange={(e) => { set('years', e.target.value); if (yearsErr) setYearsErr(''); }}
+          />
+          {yearsErr && <p className="field-err" role="alert">{yearsErr}</p>}
+        </label>
         <label className="field half"><span>Languages</span><input value={f.languages} placeholder="Amharic, English" onChange={(e) => set('languages', e.target.value)} /></label>
       </div>
       <label className="field"><span>Training approach and methodology</span><textarea value={f.approach} maxLength={1000} placeholder="How you plan, coach and measure progress" onChange={(e) => set('approach', e.target.value)} /></label>

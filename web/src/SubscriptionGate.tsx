@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, openTelegramSupport, tg } from './api';
+import { revealAndFocus } from './ui';
 import type { SubscriptionInfo } from './types';
 
 interface Plan {
@@ -89,11 +90,17 @@ export function SubscriptionView({
   const [bank, setBank] = useState('');
   const [copiedNum, setCopiedNum] = useState(false);
   const [reference, setReference] = useState('');
+  const [refErr, setRefErr] = useState('');
+  const [transferErr, setTransferErr] = useState('');
   const [history, setHistory] = useState<PaymentHistoryItem[]>([]);
 
   // Card / hosted checkout state
   const [email, setEmail] = useState(() => readStore(EMAIL_STORAGE_KEY));
   const [phone, setPhone] = useState('');
+  const [emailErr, setEmailErr] = useState('');
+  const [chapaErr, setChapaErr] = useState('');
+  const refInput = useRef<HTMLInputElement>(null);
+  const emailInput = useRef<HTMLInputElement>(null);
 
   const [checkoutUrl, setCheckoutUrl] = useState('');
   const [checkingRedirect, setCheckingRedirect] = useState(false);
@@ -143,10 +150,14 @@ export function SubscriptionView({
   async function submitTransfer(e: React.FormEvent) {
     e.preventDefault();
     const chosenBank = selectedBank?.id || bank;
-    if (!selectedId) { setErr('Choose a plan first.'); return; }
-    if (!chosenBank) { setErr('Choose a wallet or bank first.'); return; }
-    if (reference.trim().length < 4) { setErr('Enter the transaction reference from your transfer receipt.'); return; }
-    setBusy(true); setErr(''); setMsg('');
+    if (!selectedId) { setTransferErr('Choose a plan above first.'); return; }
+    if (!chosenBank) { setTransferErr('Choose a wallet or bank first.'); return; }
+    if (reference.trim().length < 4) {
+      setRefErr('Enter the transaction reference from your transfer receipt.');
+      revealAndFocus(refInput.current);
+      return;
+    }
+    setBusy(true); setErr(''); setTransferErr(''); setRefErr(''); setMsg('');
     try {
       const res = await api<{
         tx_ref: string; paid: boolean; pending: boolean; sent_for_review?: boolean; status: string; message?: string;
@@ -168,7 +179,7 @@ export function SubscriptionView({
         void loadHistory();
       }
     } catch (ex) {
-      setErr((ex as Error).message);
+      setTransferErr((ex as Error).message);
     } finally {
       setBusy(false);
     }
@@ -176,9 +187,13 @@ export function SubscriptionView({
 
   async function startChapaCheckout(e: React.FormEvent) {
     e.preventDefault();
-    if (!selectedId) { setErr('Choose a plan first.'); return; }
-    if (!email.trim()) { setErr('Enter your email for your payment receipt.'); return; }
-    setBusy(true); setErr(''); setMsg('');
+    if (!selectedId) { setChapaErr('Choose a plan above first.'); return; }
+    if (!email.trim()) {
+      setEmailErr('Enter your email for your payment receipt.');
+      revealAndFocus(emailInput.current);
+      return;
+    }
+    setBusy(true); setErr(''); setChapaErr(''); setEmailErr(''); setMsg('');
     writeStore(EMAIL_STORAGE_KEY, email.trim());
     try {
       const res = await api<{ tx_ref: string; checkout_url: string }>('/billing/checkout', {
@@ -194,7 +209,7 @@ export function SubscriptionView({
       if (tg?.openLink) tg.openLink(res.checkout_url);
       else window.open(res.checkout_url, '_blank', 'noopener');
     } catch (ex) {
-      setErr((ex as Error).message);
+      setChapaErr((ex as Error).message);
     } finally {
       setBusy(false);
     }
@@ -414,13 +429,17 @@ export function SubscriptionView({
                 <label className="field">
                   <span>Transaction reference / Receipt ID</span>
                   <input
+                    ref={refInput}
+                    className={refErr ? 'input-err' : undefined}
                     required
                     placeholder={selectedBank?.hint ?? 'Transaction ID / FT reference'}
                     value={reference}
-                    onChange={(e) => setReference(e.target.value)}
+                    onChange={(e) => { setReference(e.target.value); if (refErr) setRefErr(''); }}
                   />
-                  <p className="hint">{selectedBank?.hint}</p>
+                  {refErr ? <p className="field-err" role="alert">{refErr}</p> : <p className="hint">{selectedBank?.hint}</p>}
                 </label>
+
+                {transferErr && <p className="notice" role="alert">{transferErr}</p>}
 
                 <button className="primary" disabled={busy}>
                   {busy ? 'Checking transfer…' : 'Submit & Activate'}
@@ -437,13 +456,23 @@ export function SubscriptionView({
                 <div className="card">
                   <label className="field" style={{ marginTop: 0 }}>
                     <span>Email address (for payment receipt)</span>
-                    <input type="email" required placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
+                    <input
+                      ref={emailInput}
+                      className={emailErr ? 'input-err' : undefined}
+                      type="email"
+                      required
+                      placeholder="you@example.com"
+                      value={email}
+                      onChange={(e) => { setEmail(e.target.value); if (emailErr) setEmailErr(''); }}
+                    />
+                    {emailErr && <p className="field-err" role="alert">{emailErr}</p>}
                   </label>
                   <label className="field" style={{ marginBottom: 4 }}>
                     <span>Phone number (optional)</span>
                     <input type="tel" placeholder="09xxxxxxxx" value={phone} onChange={(e) => setPhone(e.target.value)} />
                   </label>
                 </div>
+                {chapaErr && <p className="notice" role="alert">{chapaErr}</p>}
                 <button className="primary" disabled={busy}>
                   {busy ? 'Opening checkout…' : 'Continue to payment'}
                 </button>

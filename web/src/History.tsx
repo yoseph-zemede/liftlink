@@ -14,14 +14,15 @@ export function WorkoutDetail({ id, onBack, onDeleted }: { id: string; onBack: (
   const [d, setD] = useState<Detail | null>(null);
   const [text, setText] = useState('');
   const [err, setErr] = useState('');
+  const [commentErr, setCommentErr] = useState('');
   const load = () => api<Detail>(`/workouts/${id}`).then(setD).catch((e: Error) => setErr(e.message));
   useEffect(() => { void load(); }, [id]);
 
   async function send() {
-    if (!text.trim()) return;
-    setErr('');
+    if (!text.trim()) { setCommentErr('Write a comment first.'); return; }
+    setCommentErr('');
     try { await api(`/workouts/${id}/comments`, { body: { body: text } }); setText(''); await load(); }
-    catch (e) { setErr((e as Error).message); }
+    catch (e) { setCommentErr((e as Error).message); }
   }
 
   async function remove() {
@@ -33,7 +34,7 @@ export function WorkoutDetail({ id, onBack, onDeleted }: { id: string; onBack: (
     } catch (e) { setErr((e as Error).message); }
   }
 
-  if (err && !d) return <section><button className="ghost" onClick={onBack}>Back</button><p className="notice">{err}</p></section>;
+  if (err && !d) return <section><button className="ghost" onClick={onBack}>Back</button><p className="notice" role="alert">{err}</p></section>;
   if (!d) return <section><p className="muted">Loading…</p></section>;
   return (
     <section>
@@ -56,9 +57,18 @@ export function WorkoutDetail({ id, onBack, onDeleted }: { id: string; onBack: (
       {d.comments.length === 0 && <p className="muted">No comments yet.</p>}
       {d.comments.map((c) => <p key={c.id} className="comment"><strong>{c.author_name}</strong> {c.body}</p>)}
       <div className="row">
-        <input value={text} placeholder="Write a comment" onChange={(e) => setText(e.target.value)} />
+        <input
+          className={commentErr ? 'input-err' : undefined}
+          value={text}
+          placeholder="Write a comment"
+          onChange={(e) => {
+            setText(e.target.value);
+            if (commentErr) setCommentErr('');
+          }}
+        />
         <button className="secondary" onClick={send}>Send</button>
       </div>
+      {commentErr && <p className="field-err" role="alert">{commentErr}</p>}
       {onDeleted && <button className="ghost danger" onClick={remove}>Delete workout</button>}
     </section>
   );
@@ -80,7 +90,7 @@ export function WorkoutList({ path, empty, readOnly }: { path: string; empty: st
       />
     );
   }
-  if (err) return <p className="notice">{err}</p>;
+  if (err) return <p className="notice" role="alert">{err}</p>;
   if (!items) return <p className="muted">Loading…</p>;
   if (items.length === 0) return <p className="muted pad">{empty}</p>;
   return (

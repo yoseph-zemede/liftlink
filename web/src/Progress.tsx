@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { BarChart, LineChart, type Point } from './Charts';
 import { WorkoutList } from './History';
 import { MuscleDiagram, type DiagramMode, type MuscleDatum, type MuscleId } from './MuscleDiagram';
 import { PhotosPanel } from './Photos';
-import { Empty, PageHead } from './ui';
+import { Empty, PageHead, revealAndFocus } from './ui';
 import { kgToUnit, unitToKg, type Unit } from './plates';
 import { resolveDiagramVariant } from './home';
 import { loadDiagramPref } from './store';
@@ -50,7 +50,7 @@ function Overview({ unit, base, who }: { unit: string } & Scope) {
     api<Stats>(`${base}/stats`).then(setStats).catch((e: Error) => setErr(shown(e, who)));
     api<Rec[]>(`${base}/records`).then(setRecords).catch(() => undefined);
   }, [base]);
-  if (err) return <p className="notice">{err}</p>;
+  if (err) return <p className="notice" role="alert">{err}</p>;
   if (!stats) return <p className="muted">Loading…</p>;
   if (stats.total_workouts === 0) {
     return <Empty icon="progress" title={who ? `${who} has not trained yet` : 'Nothing to show yet'}>{who ? 'Their numbers appear here once they log a workout.' : 'Finish your first workout and your numbers appear here.'}</Empty>;
@@ -159,7 +159,7 @@ function Muscles({ unit, base, who }: { unit: string } & Scope) {
       .catch((e: Error) => setErr(shown(e, who)));
   }, [base, range]);
 
-  if (err) return <p className="notice">{err}</p>;
+  if (err) return <p className="notice" role="alert">{err}</p>;
   if (!data) return <p className="muted">Loading…</p>;
 
   const active = data.muscles.find((m) => m.id === selected) ?? data.muscles[0];
@@ -279,7 +279,7 @@ function Lifts({ unit, base, who }: { unit: string } & Scope) {
     );
   }
   if (!lifts) return <p className="muted">Loading…</p>;
-  if (err) return <p className="notice">{err}</p>;
+  if (err) return <p className="notice" role="alert">{err}</p>;
   if (lifts.length === 0) return <Empty icon="progress" title="No lifts yet">{who ? `${who} has not logged any lifts.` : 'Log a workout with weights and each lift gets its own chart here.'}</Empty>;
   return (
     <ul className="list">
@@ -302,6 +302,10 @@ function Body({ base, who, unit }: Scope & { unit: Unit }) {
   const [goalInput, setGoalInput] = useState('');
   const [value, setValue] = useState('');
   const [err, setErr] = useState('');
+  const [weightErr, setWeightErr] = useState('');
+  const [goalErr, setGoalErr] = useState('');
+  const weightRef = useRef<HTMLInputElement>(null);
+  const goalRef = useRef<HTMLInputElement>(null);
 
   const load = () => {
     api<Entry[]>(`${base}/body`).then((e) => setEntries([...e].reverse())).catch((e: Error) => { setErr(shown(e, who)); setEntries([]); });
@@ -312,12 +316,16 @@ function Body({ base, who, unit }: Scope & { unit: Unit }) {
   async function save() {
     const typed = Number(value.replace(',', '.'));
     const kg = unitToKg(unit, typed);
-    if (!Number.isFinite(typed) || kg < 20 || kg > 500) { setErr(`Enter a realistic body weight in ${unit}.`); return; }
-    setErr('');
+    if (!value.trim() || !Number.isFinite(typed) || kg < 20 || kg > 500) {
+      setWeightErr(`Enter a realistic body weight in ${unit}.`);
+      revealAndFocus(weightRef.current);
+      return;
+    }
+    setWeightErr(''); setErr('');
     try {
       await api('/body', { method: 'PUT', body: { day: new Date().toLocaleDateString('sv-SE'), weight_kg: kg } });
       setValue(''); await load();
-    } catch (e) { setErr((e as Error).message); }
+    } catch (e) { setWeightErr((e as Error).message); revealAndFocus(weightRef.current); }
   }
 
   async function saveGoal(clear = false) {
@@ -325,15 +333,19 @@ function Body({ base, who, unit }: Scope & { unit: Unit }) {
     if (!clear) {
       const typed = Number(goalInput.replace(',', '.'));
       const kg = unitToKg(unit, typed);
-      if (!Number.isFinite(typed) || kg < 25 || kg > 400) { setErr(`Enter a realistic target weight in ${unit}.`); return; }
+      if (!goalInput.trim() || !Number.isFinite(typed) || kg < 25 || kg > 400) {
+        setGoalErr(`Enter a realistic target weight in ${unit}.`);
+        revealAndFocus(goalRef.current);
+        return;
+      }
       nextKg = kg;
     }
-    setErr('');
+    setGoalErr(''); setErr('');
     try {
       const res = await api<{ target_weight_kg: number | null }>('/body/goal', { method: 'PUT', body: { target_weight_kg: nextKg } });
       setGoalKg(res.target_weight_kg);
       setEditingGoal(false);
-    } catch (e) { setErr((e as Error).message); }
+    } catch (e) { setGoalErr((e as Error).message); revealAndFocus(goalRef.current); }
   }
 
   const days = BODY_RANGES.find(([k]) => k === range)![1];
@@ -348,10 +360,21 @@ function Body({ base, who, unit }: Scope & { unit: Unit }) {
   return (
     <>
       {!who && (
-        <div className="row">
-          <input inputMode="decimal" placeholder={`Today's weight (${unit})`} value={value} onChange={(e) => setValue(e.target.value)} aria-label={`Body weight in ${unit}`} />
-          <button className="secondary fit" onClick={save}>Save</button>
-        </div>
+        <>
+          <div className="row">
+            <input
+              ref={weightRef}
+              inputMode="decimal"
+              className={weightErr ? 'input-err' : undefined}
+              placeholder={`Today's weight (${unit})`}
+              value={value}
+              onChange={(e) => { setValue(e.target.value); if (weightErr) setWeightErr(''); }}
+              aria-label={`Body weight in ${unit}`}
+            />
+            <button className="secondary fit" onClick={save}>Save</button>
+          </div>
+          {weightErr && <p className="field-err" role="alert">{weightErr}</p>}
+        </>
       )}
 
       <div className="card">
@@ -367,22 +390,33 @@ function Body({ base, who, unit }: Scope & { unit: Unit }) {
             </span>
           </div>
           {!who && !editingGoal && (
-            <button className="ghost fit" onClick={() => { setGoalInput(goalUnit != null ? String(goalUnit) : ''); setEditingGoal(true); }}>
+            <button className="ghost fit" onClick={() => { setGoalInput(goalUnit != null ? String(goalUnit) : ''); setGoalErr(''); setEditingGoal(true); }}>
               {goalUnit != null ? 'Edit' : 'Set goal'}
             </button>
           )}
         </div>
         {!who && editingGoal && (
-          <div className="row">
-            <input inputMode="decimal" placeholder={`Target (${unit})`} value={goalInput} onChange={(e) => setGoalInput(e.target.value)} aria-label={`Goal weight in ${unit}`} />
-            <button className="primary fit" onClick={() => saveGoal(false)}>Save</button>
-            {goalUnit != null && <button className="ghost danger fit" onClick={() => saveGoal(true)}>Clear</button>}
-            <button className="ghost fit" onClick={() => setEditingGoal(false)}>Cancel</button>
-          </div>
+          <>
+            <div className="row">
+              <input
+                ref={goalRef}
+                inputMode="decimal"
+                className={goalErr ? 'input-err' : undefined}
+                placeholder={`Target (${unit})`}
+                value={goalInput}
+                onChange={(e) => { setGoalInput(e.target.value); if (goalErr) setGoalErr(''); }}
+                aria-label={`Goal weight in ${unit}`}
+              />
+              <button className="primary fit" onClick={() => saveGoal(false)}>Save</button>
+              {goalUnit != null && <button className="ghost danger fit" onClick={() => saveGoal(true)}>Clear</button>}
+              <button className="ghost fit" onClick={() => { setGoalErr(''); setEditingGoal(false); }}>Cancel</button>
+            </div>
+            {goalErr && <p className="field-err" role="alert">{goalErr}</p>}
+          </>
         )}
       </div>
 
-      {err && <p className="notice">{err}</p>}
+      {err && <p className="notice" role="alert">{err}</p>}
 
       <div className="segmented" role="group" aria-label="Weight time range">
         {BODY_RANGES.map(([k]) => (

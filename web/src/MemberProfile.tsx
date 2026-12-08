@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { EXPERIENCE_LABELS, GENDER_LABELS, GOAL_LABELS, GOALS, type Goal } from './fitness';
 import { cmToUnit, kgToUnit, lengthLabel, unitToCm, unitToKg, type Unit } from './plates';
+import { revealAndFocus } from './ui';
 
 export interface MemberProfile {
   birth_date: string | null; gender: keyof typeof GENDER_LABELS | null; height_cm: number | null; target_weight_kg: number | null;
@@ -74,7 +75,12 @@ function ProfileEditor({ unit, data, onClose, onSaved }: { unit: Unit; data: Loa
   });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
-  const set = (k: keyof typeof f, v: string) => setF((cur) => ({ ...cur, [k]: v }));
+  const [fieldErr, setFieldErr] = useState<Partial<Record<keyof typeof f, string>>>({});
+  const fieldRefs = useRef<Partial<Record<keyof typeof f, HTMLInputElement | null>>>({});
+  const set = (k: keyof typeof f, v: string) => {
+    setF((cur) => ({ ...cur, [k]: v }));
+    if (fieldErr[k]) setFieldErr((cur) => ({ ...cur, [k]: undefined }));
+  };
   const num = (v: string) => {
     const s = v.trim().replace(',', '.');
     if (s === '') return null;
@@ -98,7 +104,21 @@ function ProfileEditor({ unit, data, onClose, onSaved }: { unit: Unit; data: Loa
   };
 
   async function save() {
-    setBusy(true); setErr('');
+    setErr('');
+    const numKeys: [keyof typeof f, string][] = [
+      ['height', 'Height'], ['weight', 'Weight'], ['target', 'Target weight'], ['body_fat_pct', 'Body fat'],
+      ['waist_cm', 'Waist'], ['chest_cm', 'Chest'], ['hips_cm', 'Hips'], ['arm_cm', 'Arm'], ['thigh_cm', 'Thigh'],
+    ];
+    for (const [k, label] of numKeys) {
+      const n = num(f[k] as string);
+      if (n !== null && !Number.isFinite(n)) {
+        setFieldErr({ [k]: `Enter a valid number for ${label.toLowerCase()}.` });
+        revealAndFocus(fieldRefs.current[k] ?? null);
+        return;
+      }
+    }
+    setFieldErr({});
+    setBusy(true);
     try {
       await api('/profile', {
         method: 'PUT',
@@ -116,7 +136,14 @@ function ProfileEditor({ unit, data, onClose, onSaved }: { unit: Unit; data: Loa
   const field = (label: string, key: keyof typeof f, unitLabel?: string, mode: 'decimal' | 'numeric' = 'decimal') => (
     <label className="field half">
       <span>{label}{unitLabel ? ` (${unitLabel})` : ''}</span>
-      <input inputMode={mode} value={f[key] as string} onChange={(e) => set(key, e.target.value)} />
+      <input
+        ref={(el) => { fieldRefs.current[key] = el; }}
+        className={fieldErr[key] ? 'input-err' : undefined}
+        inputMode={mode}
+        value={f[key] as string}
+        onChange={(e) => set(key, e.target.value)}
+      />
+      {fieldErr[key] && <p className="field-err" role="alert">{fieldErr[key]}</p>}
     </label>
   );
 
@@ -182,7 +209,7 @@ export function ClientProfile({ clientId, name, unit }: { clientId: string; name
     api<Loaded & { weight_shared: boolean; guidance: string[] }>(`/coach/clients/${clientId}/profile`).then(setD)
       .catch((e: Error) => setErr(/not allowed/i.test(e.message) ? `${name} has not shared their fitness profile with you.` : e.message));
   }, [clientId]);
-  if (err) return <p className="notice">{err}</p>;
+  if (err) return <p className="notice" role="alert">{err}</p>;
   if (!d) return null;
   if (!d.profile) return <div className="card"><h3>Profile and goals</h3><p className="muted">{name} has not filled in their fitness profile yet.</p></div>;
   return (

@@ -229,7 +229,7 @@ export function PhotosPanel({ base, who }: { base: string; who?: string }) {
           <p className="muted">Only you can see your photos unless you allow your trainer in Settings.</p>
         </div>
       )}
-      {err && <p className="notice">{err}</p>}
+      {err && <p className="notice" role="alert">{err}</p>}
       {photos && photos.length === 0 && !err && <p className="muted pad">{who ? `${who} has not added photos yet.` : 'No photos yet. Add one to start your timeline.'}</p>}
       <div className="photo-grid">
         {photos?.map((p) => <Tile key={p.id} base={base} photo={p} onOpen={() => setOpen(p)} />)}

@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
+import { revealAndFocus } from './ui';
 
 export interface ExerciseRow {
   id: string; name: string; category: string | null; equipment: string | null; kind: string;
@@ -112,13 +113,32 @@ function CreateExerciseForm({
   const [instructions, setInstructions] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  const [fieldErr, setFieldErr] = useState<{ name?: string; youtube?: string }>({});
+  const nameRef = useRef<HTMLInputElement>(null);
+  const ytRef = useRef<HTMLInputElement>(null);
 
   const toggleMuscle = (m: string) =>
     setMuscles((cur) => (cur.includes(m) ? cur.filter((x) => x !== m) : cur.length >= 8 ? cur : [...cur, m]));
 
   async function save() {
-    if (!name.trim()) { setErr('Give the exercise a name.'); return; }
-    setBusy(true); setErr('');
+    setErr('');
+    if (!name.trim()) {
+      setFieldErr({ name: 'Give the exercise a name.' });
+      revealAndFocus(nameRef.current);
+      return;
+    }
+    if (youtubeUrl.trim()) {
+      try {
+        const u = new URL(youtubeUrl.trim());
+        if (!/^https?:$/.test(u.protocol)) throw new Error('bad');
+      } catch {
+        setFieldErr({ youtube: 'Enter a valid YouTube link starting with https://.' });
+        revealAndFocus(ytRef.current);
+        return;
+      }
+    }
+    setFieldErr({});
+    setBusy(true);
     try {
       const created = await api<ExerciseRow>('/exercises', {
         body: {
@@ -133,7 +153,13 @@ function CreateExerciseForm({
       });
       onCreated(created);
     } catch (e) {
-      setErr((e as Error).message);
+      const msg = (e as Error).message;
+      if (/youtube/i.test(msg)) {
+        setFieldErr({ youtube: msg });
+        revealAndFocus(ytRef.current);
+      } else {
+        setErr(msg);
+      }
       setBusy(false);
     }
   }
@@ -148,7 +174,19 @@ function CreateExerciseForm({
 
       <label className="field">
         <span>Exercise name</span>
-        <input value={name} maxLength={80} placeholder="For example, Cable Chest Fly" onChange={(e) => setName(e.target.value)} />
+        <input
+          ref={nameRef}
+          className={fieldErr.name ? 'input-err' : undefined}
+          aria-invalid={Boolean(fieldErr.name)}
+          value={name}
+          maxLength={80}
+          placeholder="For example, Cable Chest Fly"
+          onChange={(e) => {
+            setName(e.target.value);
+            if (fieldErr.name && e.target.value.trim()) setFieldErr((cur) => ({ ...cur, name: undefined }));
+          }}
+        />
+        {fieldErr.name && <p className="field-err" role="alert">{fieldErr.name}</p>}
       </label>
 
       <div className="two">
@@ -173,8 +211,22 @@ function CreateExerciseForm({
 
       <label className="field">
         <span>YouTube video link (optional)</span>
-        <input type="url" value={youtubeUrl} maxLength={500} placeholder="https://youtube.com/watch?v=..." onChange={(e) => setYoutubeUrl(e.target.value)} />
-        <p className="hint">Plays inside the app when viewing this exercise.</p>
+        <input
+          ref={ytRef}
+          type="url"
+          className={fieldErr.youtube ? 'input-err' : undefined}
+          aria-invalid={Boolean(fieldErr.youtube)}
+          value={youtubeUrl}
+          maxLength={500}
+          placeholder="https://youtube.com/watch?v=..."
+          onChange={(e) => {
+            setYoutubeUrl(e.target.value);
+            if (fieldErr.youtube) setFieldErr((cur) => ({ ...cur, youtube: undefined }));
+          }}
+        />
+        {fieldErr.youtube
+          ? <p className="field-err" role="alert">{fieldErr.youtube}</p>
+          : <p className="hint">Plays inside the app when viewing this exercise.</p>}
       </label>
 
       <div className="field">

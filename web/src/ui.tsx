@@ -56,3 +56,16 @@ export class Boundary extends Component<{ children: ReactNode }, { failed: boole
     );
   }
 }
+
+/** Smoothly scrolls an invalid field or newly rendered alert into view and focuses form controls. */
+export function revealAndFocus(el: HTMLElement | null) {
+  if (!el) return;
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
+        el.focus({ preventScroll: true });
+      }
+    });
+  });
+}

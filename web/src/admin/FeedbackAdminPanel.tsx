@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { adminApi, fmtDateTime, type AdminUser } from './adminApi';
+import { useEffect, useRef, useState } from 'react';
+import { adminApi, fmtDateTime, revealAdminEl, type AdminUser } from './adminApi';
 
 interface FeedbackRow {
   id: string;
@@ -45,6 +45,8 @@ export function FeedbackAdminPanel({
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
+  const [handleErr, setHandleErr] = useState('');
+  const handleRef = useRef<HTMLInputElement>(null);
 
   const load = (nextFilter = filter) =>
     adminApi<FeedbackResponse>(`/feedback?status=${nextFilter}`)
@@ -59,7 +61,7 @@ export function FeedbackAdminPanel({
   async function saveSupportHandle(e: React.FormEvent) {
     e.preventDefault();
     if (!canManage) return;
-    setBusy(true); setErr(''); setMsg('');
+    setBusy(true); setHandleErr(''); setErr(''); setMsg('');
     try {
       const res = await adminApi<{ support_telegram_username: string | null }>('/support-contact', {
         method: 'PUT',
@@ -70,7 +72,10 @@ export function FeedbackAdminPanel({
         ? `Customer Contact Us button now opens @${res.support_telegram_username} on Telegram.`
         : 'Support Telegram handle cleared.');
       await load();
-    } catch (ex) { setErr((ex as Error).message); }
+    } catch (ex) {
+      setHandleErr((ex as Error).message);
+      revealAdminEl(handleRef.current);
+    }
     finally { setBusy(false); }
   }
 
@@ -110,12 +115,14 @@ export function FeedbackAdminPanel({
           <label className="adm-field" style={{ marginBottom: 0 }}>
             <span>Telegram Username (without @, or full @username)</span>
             <input
-              className="adm-input"
+              ref={handleRef}
+              className={`adm-input${handleErr ? ' adm-input-err' : ''}`}
               disabled={!canManage}
               placeholder="e.g. liftlink_support"
               value={handle}
-              onChange={(e) => setHandle(e.target.value)}
+              onChange={(e) => { setHandle(e.target.value); if (handleErr) setHandleErr(''); }}
             />
+            {handleErr && <p className="adm-field-err" role="alert">{handleErr}</p>}
           </label>
           <div style={{ display: 'flex', alignItems: 'flex-end', paddingBottom: 4 }}>
             {data.support_telegram_username ? (

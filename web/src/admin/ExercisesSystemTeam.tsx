@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { adminApi, fmtDateTime, type AdminRole, type AdminUser, type RoleMetaMap } from './adminApi';
+import { useEffect, useRef, useState } from 'react';
+import { adminApi, fmtDateTime, revealAdminEl, type AdminRole, type AdminUser, type RoleMetaMap } from './adminApi';
 
 interface AdminExercise {
   id: string;
@@ -26,7 +26,10 @@ export function ExercisesPanel({ tick }: { tick: number }) {
   const [editing, setEditing] = useState<Partial<AdminExercise> | null>(null);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
+  const [modalErr, setModalErr] = useState('');
+  const [modalNameErr, setModalNameErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const modalNameRef = useRef<HTMLInputElement>(null);
 
   const load = () => {
     const p = new URLSearchParams({ scope, limit: '60' });
@@ -40,7 +43,13 @@ export function ExercisesPanel({ tick }: { tick: number }) {
   }, [q, scope, tick]);
 
   async function save() {
-    if (!editing?.name?.trim()) { setErr('Exercise name is required.'); return; }
+    setModalErr('');
+    if (!editing?.name?.trim()) {
+      setModalNameErr('Exercise name is required.');
+      revealAdminEl(modalNameRef.current);
+      return;
+    }
+    setModalNameErr('');
     setBusy(true); setErr(''); setMsg('');
     const payload = {
       name: editing.name.trim(),
@@ -61,7 +70,7 @@ export function ExercisesPanel({ tick }: { tick: number }) {
       }
       setEditing(null);
       await load();
-    } catch (e) { setErr((e as Error).message); }
+    } catch (e) { setModalErr((e as Error).message); }
     finally { setBusy(false); }
   }
 
@@ -87,7 +96,10 @@ export function ExercisesPanel({ tick }: { tick: number }) {
           <input className="adm-input" style={{ width: 260 }} type="search" placeholder="Search exercises…" value={q} onChange={(e) => setQ(e.target.value)} />
           <button
             className="adm-btn adm-btn-primary"
-            onClick={() => setEditing({ name: '', category: 'Chest', equipment: '', kind: 'weights', primary_muscles: [], instructions: '', media_url: '' })}
+            onClick={() => {
+              setModalErr(''); setModalNameErr('');
+              setEditing({ name: '', category: 'Chest', equipment: '', kind: 'weights', primary_muscles: [], instructions: '', media_url: '' });
+            }}
           >
             + New global exercise
           </button>
@@ -127,7 +139,7 @@ export function ExercisesPanel({ tick }: { tick: number }) {
                     )}
                   </td>
                   <td style={{ whiteSpace: 'nowrap' }}>
-                    <button className="adm-btn adm-btn-ghost" onClick={() => setEditing({ ...ex, media_url: ex.media_url ?? '' })}>Edit</button>{' '}
+                    <button className="adm-btn adm-btn-ghost" onClick={() => { setModalErr(''); setModalNameErr(''); setEditing({ ...ex, media_url: ex.media_url ?? '' }); }}>Edit</button>{' '}
                     <button className="adm-btn adm-btn-danger" onClick={() => remove(ex)}>Delete</button>
                   </td>
                 </tr>
@@ -146,7 +158,13 @@ export function ExercisesPanel({ tick }: { tick: number }) {
             </div>
             <label className="adm-field">
               <span>Name</span>
-              <input className="adm-input" value={editing.name ?? ''} onChange={(e) => setEditing({ ...editing, name: e.target.value })} />
+              <input
+                ref={modalNameRef}
+                className={`adm-input${modalNameErr ? ' adm-input-err' : ''}`}
+                value={editing.name ?? ''}
+                onChange={(e) => { setEditing({ ...editing, name: e.target.value }); if (modalNameErr && e.target.value.trim()) setModalNameErr(''); }}
+              />
+              {modalNameErr && <p className="adm-field-err" role="alert">{modalNameErr}</p>}
             </label>
             <div className="adm-two">
               <label className="adm-field">
@@ -182,9 +200,10 @@ export function ExercisesPanel({ tick }: { tick: number }) {
               <span>Instructions</span>
               <textarea className="adm-textarea" rows={3} value={editing.instructions ?? ''} onChange={(e) => setEditing({ ...editing, instructions: e.target.value })} />
             </label>
+            {modalErr && <p className="adm-notice err" role="alert">{modalErr}</p>}
             <div className="adm-actions">
               <button className="adm-btn adm-btn-primary" disabled={busy} onClick={save}>{busy ? 'Saving…' : 'Save exercise'}</button>
-              <button className="adm-btn adm-btn-ghost" onClick={() => setEditing(null)}>Cancel</button>
+              <button className="adm-btn adm-btn-ghost" onClick={() => { setModalErr(''); setModalNameErr(''); setEditing(null); }}>Cancel</button>
             </div>
           </div>
         </div>

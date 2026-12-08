@@ -13,7 +13,7 @@ import { AppearanceSettings } from './AppearanceSettings';
 import { resetAppearance } from './appearance';
 import { toJpegBase64, UserAvatar } from './Photos';
 import { PinSheet, type PinMode } from './PinLock';
-import { PageHead } from './ui';
+import { PageHead, revealAndFocus } from './ui';
 import type { Me, User } from './types';
 
 type SettingsTab = 'training' | 'profile' | 'coaching' | 'appearance' | 'feedback';
@@ -52,6 +52,10 @@ export function Settings({ me, onUser, onRefresh, onReset, onLock, onOpenBilling
   const [restInput, setRestInput] = useState(String(prefs.restSeconds));
   const [restPauseInput, setRestPauseInput] = useState(String(prefs.restPauseSeconds));
   const [err, setErr] = useState('');
+  const [restErr, setRestErr] = useState('');
+  const [restPauseErr, setRestPauseErr] = useState('');
+  const [barErr, setBarErr] = useState('');
+  const [fbErr, setFbErr] = useState('');
   const [saved, setSaved] = useState('');
   const [busy, setBusy] = useState(false);
   const [pinMode, setPinMode] = useState<PinMode | null>(null);
@@ -59,6 +63,9 @@ export function Settings({ me, onUser, onRefresh, onReset, onLock, onOpenBilling
   const [fbText, setFbText] = useState('');
   const [fbList, setFbList] = useState<MyFeedbackItem[]>([]);
   const photoInput = useRef<HTMLInputElement>(null);
+  const topErrRef = useRef<HTMLParagraphElement>(null);
+  const fbRef = useRef<HTMLTextAreaElement>(null);
+  const showTopErr = (msg: string) => { setErr(msg); revealAndFocus(topErrRef.current); };
 
   useEffect(() => {
     if (section !== 'feedback') return;
@@ -67,8 +74,12 @@ export function Settings({ me, onUser, onRefresh, onReset, onLock, onOpenBilling
 
   async function submitFeedback(e: React.FormEvent) {
     e.preventDefault();
-    if (fbText.trim().length < 3) { setErr('Please write at least a short message.'); return; }
-    setErr(''); setBusy(true);
+    if (fbText.trim().length < 3) {
+      setFbErr('Please write at least a short message.');
+      revealAndFocus(fbRef.current);
+      return;
+    }
+    setFbErr(''); setErr(''); setBusy(true);
     try {
       const created = await api<MyFeedbackItem>('/feedback', {
         method: 'POST',
@@ -78,7 +89,7 @@ export function Settings({ me, onUser, onRefresh, onReset, onLock, onOpenBilling
       setFbList((prev) => [created, ...prev]);
       flash('Feedback sent — thank you!');
     } catch (ex) {
-      setErr((ex as Error).message);
+      setFbErr((ex as Error).message);
     } finally {
       setBusy(false);
     }
@@ -88,7 +99,7 @@ export function Settings({ me, onUser, onRefresh, onReset, onLock, onOpenBilling
   const patch = async (body: Record<string, unknown>) => {
     setErr(''); setBusy(true);
     try { const u = await api<User>('/me', { method: 'PATCH', body }); onUser(u); return u; }
-    catch (e) { setErr((e as Error).message); return null; }
+    catch (e) { showTopErr((e as Error).message); return null; }
     finally { setBusy(false); }
   };
 
@@ -98,6 +109,7 @@ export function Settings({ me, onUser, onRefresh, onReset, onLock, onOpenBilling
     saveTrainingPrefs(merged);
     setRestInput(String(merged.restSeconds));
     setRestPauseInput(String(merged.restPauseSeconds));
+    setRestErr(''); setRestPauseErr('');
     flash('Saved');
   };
 
@@ -145,18 +157,18 @@ export function Settings({ me, onUser, onRefresh, onReset, onLock, onOpenBilling
 
   function saveBar() {
     const v = Number(bar.replace(',', '.'));
-    if (!Number.isFinite(v) || v <= 0 || v > 100) { setErr('Enter the bar weight, for example 20.'); return; }
-    setErr(''); persistPlates({ ...setup, bar: v });
+    if (!Number.isFinite(v) || v <= 0 || v > 100) { setBarErr('Enter the bar weight, for example 20.'); return; }
+    setBarErr(''); persistPlates({ ...setup, bar: v });
   }
   function saveRestSeconds() {
     const v = Math.round(Number(restInput));
-    if (!Number.isFinite(v) || v < 10 || v > 600) { setErr('Rest timer must be between 10 and 600 seconds.'); return; }
-    setErr(''); updatePrefs({ restSeconds: v });
+    if (!Number.isFinite(v) || v < 10 || v > 600) { setRestErr('Rest timer must be between 10 and 600 seconds.'); return; }
+    setRestErr(''); updatePrefs({ restSeconds: v });
   }
   function saveRestPauseSeconds() {
     const v = Math.round(Number(restPauseInput));
-    if (!Number.isFinite(v) || v < 5 || v > 180) { setErr('Rest-pause rest must be between 5 and 180 seconds.'); return; }
-    setErr(''); updatePrefs({ restPauseSeconds: v });
+    if (!Number.isFinite(v) || v < 5 || v > 180) { setRestPauseErr('Rest-pause rest must be between 5 and 180 seconds.'); return; }
+    setRestPauseErr(''); updatePrefs({ restPauseSeconds: v });
   }
 
   async function resetEverything() {
@@ -167,13 +179,13 @@ export function Settings({ me, onUser, onRefresh, onReset, onLock, onOpenBilling
       clearLocalData();
       resetAppearance();
       onReset(fresh);
-    } catch (e) { setErr((e as Error).message); setBusy(false); }
+    } catch (e) { showTopErr((e as Error).message); setBusy(false); }
   }
 
   return (
     <section>
       <PageHead title="Settings" />
-      {err && <p className="notice" role="alert">{err}</p>}
+      {err && <p ref={topErrRef} className="notice" role="alert">{err}</p>}
       {saved && <p className="notice" role="status">{saved}</p>}
 
       <div className="card settings-hero">
@@ -262,10 +274,18 @@ export function Settings({ me, onUser, onRefresh, onReset, onLock, onOpenBilling
                   <span className="muted">Default countdown after completing a working set</span>
                 </div>
                 <label className="inline">
-                  <input id="rest-timer-sec" inputMode="numeric" className="narrow" value={restInput} onChange={(e) => setRestInput(e.target.value)} onBlur={saveRestSeconds} />
+                  <input
+                    id="rest-timer-sec"
+                    inputMode="numeric"
+                    className={`narrow${restErr ? ' input-err' : ''}`}
+                    value={restInput}
+                    onChange={(e) => { setRestInput(e.target.value); if (restErr) setRestErr(''); }}
+                    onBlur={saveRestSeconds}
+                  />
                   <span>s</span>
                 </label>
               </div>
+              {restErr && <p className="field-err" role="alert">{restErr}</p>}
               <div className="chips wrap" role="group" aria-label="Rest timer presets">
                 {REST_PRESETS.map((s) => (
                   <button key={s} className="chip" aria-pressed={prefs.restSeconds === s} onClick={() => updatePrefs({ restSeconds: s })}>{s}s</button>
@@ -280,10 +300,18 @@ export function Settings({ me, onUser, onRefresh, onReset, onLock, onOpenBilling
                   <span className="muted">Short recovery countdown for rest-pause sets</span>
                 </div>
                 <label className="inline">
-                  <input id="rest-pause-sec" inputMode="numeric" className="narrow" value={restPauseInput} onChange={(e) => setRestPauseInput(e.target.value)} onBlur={saveRestPauseSeconds} />
+                  <input
+                    id="rest-pause-sec"
+                    inputMode="numeric"
+                    className={`narrow${restPauseErr ? ' input-err' : ''}`}
+                    value={restPauseInput}
+                    onChange={(e) => { setRestPauseInput(e.target.value); if (restPauseErr) setRestPauseErr(''); }}
+                    onBlur={saveRestPauseSeconds}
+                  />
                   <span>s</span>
                 </label>
               </div>
+              {restPauseErr && <p className="field-err" role="alert">{restPauseErr}</p>}
               <div className="chips wrap" role="group" aria-label="Rest-pause rest presets">
                 {REST_PAUSE_PRESETS.map((s) => (
                   <button key={s} className="chip" aria-pressed={prefs.restPauseSeconds === s} onClick={() => updatePrefs({ restPauseSeconds: s })}>{s}s</button>
@@ -335,8 +363,16 @@ export function Settings({ me, onUser, onRefresh, onReset, onLock, onOpenBilling
                   <label htmlFor="bar-weight"><strong>Bar weight ({unit})</strong></label>
                   <span className="muted">Used for the per-side plate calculator</span>
                 </div>
-                <input id="bar-weight" inputMode="decimal" className="narrow" value={bar} onChange={(e) => setBar(e.target.value)} onBlur={saveBar} />
+                <input
+                  id="bar-weight"
+                  inputMode="decimal"
+                  className={`narrow${barErr ? ' input-err' : ''}`}
+                  value={bar}
+                  onChange={(e) => { setBar(e.target.value); if (barErr) setBarErr(''); }}
+                  onBlur={saveBar}
+                />
               </div>
+              {barErr && <p className="field-err" role="alert">{barErr}</p>}
               <p className="muted" style={{ marginTop: 10 }}>Plates your gym has</p>
               <div className="chips wrap" role="group" aria-label="Available plates">
                 {STANDARD_PLATES[unit].map((p) => (
@@ -482,14 +518,17 @@ export function Settings({ me, onUser, onRefresh, onReset, onLock, onOpenBilling
             <label className="field">
               <span>Message</span>
               <textarea
+                ref={fbRef}
+                className={fbErr ? 'input-err' : undefined}
                 rows={4}
                 required
                 minLength={3}
                 maxLength={2000}
                 placeholder="Tell us what works well or what we can improve…"
                 value={fbText}
-                onChange={(e) => setFbText(e.target.value)}
+                onChange={(e) => { setFbText(e.target.value); if (fbErr) setFbErr(''); }}
               />
+              {fbErr && <p className="field-err" role="alert">{fbErr}</p>}
             </label>
             <button className="primary" disabled={busy}>
               {busy ? 'Sending…' : 'Send Feedback'}

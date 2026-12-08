@@ -43,6 +43,7 @@ export function TransactionsAdminPanel({
   const [payments, setPayments] = useState<PaymentRow[] | null>(null);
   const [metrics, setMetrics] = useState<BillingMetrics | null>(null);
   const [err, setErr] = useState('');
+  const [modalErr, setModalErr] = useState('');
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState(false);
   const [txFilter, setTxFilter] = useState<'all' | 'review' | 'paid' | 'rejected'>('all');
@@ -74,7 +75,7 @@ export function TransactionsAdminPanel({
   async function submitReview(e: React.FormEvent) {
     e.preventDefault();
     if (!reviewModal) return;
-    setBusy(true); setErr(''); setMsg('');
+    setBusy(true); setModalErr(''); setMsg('');
     try {
       await adminApi(`/billing/payments/${encodeURIComponent(reviewModal.pay.tx_ref)}/review`, {
         method: 'POST',
@@ -86,7 +87,7 @@ export function TransactionsAdminPanel({
       setReviewModal(null);
       await load();
       onNotifyChange?.();
-    } catch (ex) { setErr((ex as Error).message); }
+    } catch (ex) { setModalErr((ex as Error).message); }
     finally { setBusy(false); }
   }
 
@@ -187,7 +188,7 @@ export function TransactionsAdminPanel({
                             <button
                               className="adm-btn adm-btn-soft"
                               disabled={busy}
-                              onClick={() => setReviewModal({ pay, decision: 'approve', note: '' })}
+                              onClick={() => { setModalErr(''); setReviewModal({ pay, decision: 'approve', note: '' }); }}
                             >
                               Approve
                             </button>
@@ -195,7 +196,7 @@ export function TransactionsAdminPanel({
                               <button
                                 className="adm-btn adm-btn-danger"
                                 disabled={busy}
-                                onClick={() => setReviewModal({ pay, decision: 'reject', note: '' })}
+                                onClick={() => { setModalErr(''); setReviewModal({ pay, decision: 'reject', note: '' }); }}
                               >
                                 Reject
                               </button>
@@ -243,6 +244,7 @@ export function TransactionsAdminPanel({
                 onChange={(e) => setReviewModal({ ...reviewModal, note: e.target.value })}
               />
             </label>
+            {modalErr && <p className="adm-notice err" role="alert">{modalErr}</p>}
             <div className="adm-actions">
               <button
                 className={`adm-btn ${reviewModal.decision === 'approve' ? 'adm-btn-primary' : 'adm-btn-danger'}`}
@@ -250,7 +252,7 @@ export function TransactionsAdminPanel({
               >
                 {busy ? 'Saving…' : reviewModal.decision === 'approve' ? 'Approve & Activate Subscription' : 'Confirm Reject'}
               </button>
-              <button type="button" className="adm-btn adm-btn-ghost" onClick={() => setReviewModal(null)}>Cancel</button>
+              <button type="button" className="adm-btn adm-btn-ghost" onClick={() => { setModalErr(''); setReviewModal(null); }}>Cancel</button>
             </div>
           </form>
         </div>

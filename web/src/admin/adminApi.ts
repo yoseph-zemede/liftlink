@@ -84,3 +84,16 @@ export const fmtDateTime = (iso: string | null | undefined) =>
 
 export const fmtDate = (iso: string | null | undefined) =>
   iso ? new Date(iso).toLocaleDateString(undefined, { dateStyle: 'medium' }) : '—';
+
+/** Smoothly scrolls an invalid admin control or alert banner into view and focuses form inputs. */
+export function revealAdminEl(el: HTMLElement | null) {
+  if (!el) return;
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
+        el.focus({ preventScroll: true });
+      }
+    });
+  });
+}

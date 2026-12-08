@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { adminApi, type AdminUser } from './adminApi';
+import { useEffect, useRef, useState } from 'react';
+import { adminApi, revealAdminEl, type AdminUser } from './adminApi';
 
 interface BillingSettingsState {
   trial_days: number;
@@ -54,8 +54,13 @@ export function BillingAdminPanel({ tick, actor }: { tick: number; actor: AdminU
   const canManage = actor.permissions.includes('manage_billing');
   const [data, setData] = useState<BillingResponse | null>(null);
   const [err, setErr] = useState('');
+  const [trialErr, setTrialErr] = useState('');
+  const [modalErr, setModalErr] = useState('');
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState(false);
+  const trialRef = useRef<HTMLInputElement>(null);
+  const topErrRef = useRef<HTMLParagraphElement>(null);
+  const showTopErr = (text: string) => { setErr(text); revealAdminEl(topErrRef.current); };
 
   // Trial & gateway fields
   const [trialDays, setTrialDays] = useState('14');
@@ -119,18 +124,19 @@ export function BillingAdminPanel({ tick, actor }: { tick: number; actor: AdminU
       await adminApi('/billing/settings', { method: 'PUT', body: { [field]: next } });
       setMsg(`${field === 'verify_et_enabled' ? 'Verify.et' : 'Chapa'} ${next ? 'enabled' : 'disabled'}.`);
       await load();
-    } catch (ex) { setErr((ex as Error).message); }
+    } catch (ex) { showTopErr((ex as Error).message); }
     finally { setBusy(false); }
   }
 
   async function savePolicyAndGateways(e: React.FormEvent) {
     e.preventDefault();
     const days = Math.round(Number(trialDays));
-    if (!Number.isFinite(days) || days < 0 || days > 365) {
-      setErr('Trial days must be between 0 and 365.');
+    if (!trialDays.trim() || !Number.isFinite(days) || days < 0 || days > 365) {
+      setTrialErr('Trial days must be between 0 and 365.');
+      revealAdminEl(trialRef.current);
       return;
     }
-    setBusy(true); setErr(''); setMsg('');
+    setTrialErr(''); setBusy(true); setErr(''); setMsg('');
     try {
       await adminApi('/billing/settings', {
         method: 'PUT',
@@ -158,20 +164,21 @@ export function BillingAdminPanel({ tick, actor }: { tick: number; actor: AdminU
       setVetApiKey(''); setVetHookSecret(''); setSecKey(''); setEncKey(''); setHookSecret('');
       setMsg('Trial policy and payment gateway settings saved.');
       await load();
-    } catch (ex) { setErr((ex as Error).message); }
+    } catch (ex) { showTopErr((ex as Error).message); }
     finally { setBusy(false); }
   }
 
   async function savePlan(e: React.FormEvent) {
     e.preventDefault();
     if (!editing) return;
+    if (!editing.name.trim()) { setModalErr('Enter a plan name.'); return; }
     const price = Number(editing.price);
     const intervalCount = Math.round(Number(editing.interval_count));
     const sortOrder = Math.round(Number(editing.sort_order) || 0);
-    if (!Number.isFinite(price) || price <= 0) { setErr('Enter a positive price.'); return; }
-    if (!Number.isInteger(intervalCount) || intervalCount < 1 || intervalCount > 36) { setErr('Interval count must be between 1 and 36.'); return; }
+    if (!Number.isFinite(price) || price <= 0) { setModalErr('Enter a positive price.'); return; }
+    if (!Number.isInteger(intervalCount) || intervalCount < 1 || intervalCount > 36) { setModalErr('Interval count must be between 1 and 36.'); return; }
 
-    setBusy(true); setErr(''); setMsg('');
+    setBusy(true); setModalErr(''); setErr(''); setMsg('');
     const payload = {
       name: editing.name.trim(),
       description: editing.description.trim() || null,
@@ -194,7 +201,7 @@ export function BillingAdminPanel({ tick, actor }: { tick: number; actor: AdminU
       }
       setEditing(null);
       await load();
-    } catch (ex) { setErr((ex as Error).message); }
+    } catch (ex) { setModalErr((ex as Error).message); }
     finally { setBusy(false); }
   }
 
@@ -228,7 +235,7 @@ export function BillingAdminPanel({ tick, actor }: { tick: number; actor: AdminU
   return (
     <>
       {msg && <p className="adm-notice">{msg}</p>}
-      {err && <p className="adm-notice err">{err}</p>}
+      {err && <p ref={topErrRef} className="adm-notice err" role="alert">{err}</p>}
 
       <div className="adm-grid-kpi">
         <div className="adm-kpi"><strong>{data.metrics.paid_subscribers}</strong><span>Active paid subscribers</span></div>
@@ -260,7 +267,17 @@ export function BillingAdminPanel({ tick, actor }: { tick: number; actor: AdminU
           <div className="adm-two">
             <label className="adm-field" style={{ marginBottom: 0 }}>
               <span>Free trial duration for new users (days)</span>
-              <input className="adm-input" type="number" min={0} max={365} disabled={!canManage} value={trialDays} onChange={(e) => setTrialDays(e.target.value)} />
+              <input
+                ref={trialRef}
+                className={`adm-input${trialErr ? ' adm-input-err' : ''}`}
+                type="number"
+                min={0}
+                max={365}
+                disabled={!canManage}
+                value={trialDays}
+                onChange={(e) => { setTrialDays(e.target.value); if (trialErr) setTrialErr(''); }}
+              />
+              {trialErr && <p className="adm-field-err" role="alert">{trialErr}</p>}
             </label>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingTop: 18 }}>
               <input id="enf-chk" type="checkbox" disabled={!canManage} checked={enforced} onChange={(e) => setEnforced(e.target.checked)} />
@@ -464,10 +481,13 @@ export function BillingAdminPanel({ tick, actor }: { tick: number; actor: AdminU
           {canManage && (
             <button
               className="adm-btn adm-btn-primary"
-              onClick={() => setEditing({
-                name: '', description: '', price: '299', currency: 'ETB',
-                interval_unit: 'month', interval_count: '1', badge: '', featuresText: '', active: true, sort_order: String(data.plans.length + 1),
-              })}
+              onClick={() => {
+                setModalErr('');
+                setEditing({
+                  name: '', description: '', price: '299', currency: 'ETB',
+                  interval_unit: 'month', interval_count: '1', badge: '', featuresText: '', active: true, sort_order: String(data.plans.length + 1),
+                });
+              }}
             >
               + New plan
             </button>
@@ -491,11 +511,14 @@ export function BillingAdminPanel({ tick, actor }: { tick: number; actor: AdminU
                   <div className="adm-actions" style={{ marginTop: 8 }}>
                     <button
                       className="adm-btn adm-btn-ghost"
-                      onClick={() => setEditing({
-                        id: p.id, name: p.name, description: p.description ?? '', price: String(p.price),
-                        currency: p.currency, interval_unit: p.interval_unit, interval_count: String(p.interval_count),
-                        badge: p.badge ?? '', featuresText: p.features.join('\n'), active: p.active, sort_order: String(p.sort_order),
-                      })}
+                      onClick={() => {
+                        setModalErr('');
+                        setEditing({
+                          id: p.id, name: p.name, description: p.description ?? '', price: String(p.price),
+                          currency: p.currency, interval_unit: p.interval_unit, interval_count: String(p.interval_count),
+                          badge: p.badge ?? '', featuresText: p.features.join('\n'), active: p.active, sort_order: String(p.sort_order),
+                        });
+                      }}
                     >
                       Edit
                     </button>
@@ -551,9 +574,10 @@ export function BillingAdminPanel({ tick, actor }: { tick: number; actor: AdminU
               <input type="checkbox" checked={editing.active} onChange={(e) => setEditing({ ...editing, active: e.target.checked })} />
               <span>Visible for checkout</span>
             </label>
+            {modalErr && <p className="adm-notice err" role="alert">{modalErr}</p>}
             <div className="adm-actions">
               <button className="adm-btn adm-btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Save plan'}</button>
-              <button type="button" className="adm-btn adm-btn-ghost" onClick={() => setEditing(null)}>Cancel</button>
+              <button type="button" className="adm-btn adm-btn-ghost" onClick={() => { setModalErr(''); setEditing(null); }}>Cancel</button>
             </div>
           </form>
         </div>
