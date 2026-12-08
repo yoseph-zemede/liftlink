@@ -825,11 +825,11 @@ export function registerAdminRoutes(app: FastifyInstance) {
     const { rows } = await pool.query(
       `UPDATE user_feedback
        SET status = $2,
-           read_by = CASE WHEN $2 = 'read' THEN $3 ELSE NULL END,
+           read_by = $3::uuid,
            read_at = CASE WHEN $2 = 'read' THEN now() ELSE NULL END
        WHERE id = $1
        RETURNING id, status, read_at`,
-      [id, b.status, admin.id],
+      [id, b.status, b.status === 'read' ? admin.id : null],
     );
     if (!rows[0]) throw new HttpError(404, 'Feedback entry not found.');
     await audit(admin, 'update_feedback_status', 'user_feedback', id, { status: b.status });
