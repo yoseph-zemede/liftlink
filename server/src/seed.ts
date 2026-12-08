@@ -1,6 +1,9 @@
 import type { Db } from './db.ts';
+import { upsertExercises } from './exercise-db.ts';
 import { categoryFor } from './exercise-import.ts';
 import { GUIDES } from './starter-guides.ts';
+
+export const OPENGYM_SEED_COUNT = 5632;
 
 type Kind = 'weights' | 'bodyweight' | 'timed' | 'cardio';
 // [name, primary muscles, secondary muscles, equipment, kind, per side]
@@ -68,4 +71,11 @@ export async function seedExercises(db: Db): Promise<void> {
       names.map((n) => JSON.stringify(GUIDES[n]?.[1] ?? [])),
     ],
   );
+
+  // Seed the bundled 5,632-exercise openGym text catalogue if not already populated in PostgreSQL.
+  const openRes = await db.query(`SELECT count(*)::int AS n FROM exercises WHERE owner_id IS NULL AND source = 'opengym'`);
+  if (Number(openRes.rows[0]?.n ?? 0) < OPENGYM_SEED_COUNT) {
+    const { decodeOpenGymCatalog } = await import('./opengym-catalog.ts');
+    await upsertExercises(db, decodeOpenGymCatalog());
+  }
 }

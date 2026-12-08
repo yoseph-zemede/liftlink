@@ -27,11 +27,11 @@ export const RANGE_DAYS = {
     all: null,
 };
 const MUSCLE_PATTERNS = [
-    [/trap|trapezius/, 'traps'],
+    [/trap|trapezius|levator/, 'traps'],
     [/shoulder|delt|rotator/, 'shoulders'],
     [/chest|pector/, 'chest'],
     [/serratus/, 'serratus'],
-    [/lower back|erector|lumbar/, 'lower_back'],
+    [/lower back|erector|lumbar|spine/, 'lower_back'],
     [/upper back|middle back|lat|rhomboid|teres|\bback\b/, 'upper_back'],
     [/bicep|brachialis/, 'biceps'],
     [/tricep/, 'triceps'],

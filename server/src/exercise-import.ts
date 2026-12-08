@@ -79,16 +79,45 @@ function inferKind(name: string, category: Category, equipment: string | null): 
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
+const ACRONYMS = new Set(['ez', 'trx', 'kb', 'db', 'bb', 'rdl', 'hiit', 'emom', 'v-bar', 't-bar']);
+
+function formatExerciseName(name: string): string {
+  if (name !== name.toLowerCase()) return name;
+  return name
+    .split(/(\s+)/)
+    .map((tok) => {
+      if (!tok || /^\s+$/.test(tok)) return tok;
+      if (ACRONYMS.has(tok.toLowerCase())) return tok.toUpperCase();
+      return tok.replace(/(^|[/(])([a-z])/, (_, p: string, ch: string) => p + ch.toUpperCase());
+    })
+    .join('');
+}
+
 /** Maps one openGym catalogue record. Returns null when there is no usable name. */
 export function mapOpenGym(raw: Raw, fallbackId?: string): MappedExercise | null {
-  const name = str(pick(raw, 'name', 'title', 'names', 'label'));
-  if (!name) return null;
+  const rawName = str(pick(raw, 'name', 'title', 'names', 'label'));
+  if (!rawName) return null;
+  const name = formatExerciseName(rawName);
   const primary = lowerList(pick(raw, 'primaryMuscles', 'primary_muscles', 'primary', 'target', 'targetMuscle', 'muscle', 'muscles'));
   const secondary = lowerList(pick(raw, 'secondaryMuscles', 'secondary_muscles', 'secondary', 'synergists'));
   const equipment = str(pick(raw, 'equipment', 'equipments'));
+  const rawCategory = str(pick(raw, 'category', 'group'))?.toLowerCase().trim() ?? '';
   const bodyPart = str(pick(raw, 'bodyPart', 'body_part', 'bodypart', 'category', 'group', 'region'));
-  const category = categoryFor(bodyPart, primary);
+  const category: Category =
+    rawCategory === 'cardio'
+      ? 'Cardio'
+      : rawCategory === 'stretching' || rawCategory === 'mobility' || rawCategory === 'yoga' || rawCategory === 'pilates'
+        ? 'Stretching and mobility'
+        : primary.includes('glutes')
+          ? 'Glutes'
+          : categoryFor(bodyPart, primary);
   const media = str(pick(raw, 'gif', 'gifUrl', 'gif_url', 'animation', 'video', 'videoUrl', 'media', 'image', 'still', 'thumbnail', 'images'));
+  const isHold = raw.hold === true || rawCategory === 'isometric';
+  const kind = category === 'Cardio'
+    ? 'cardio'
+    : isHold
+      ? 'timed'
+      : inferKind(name, category, equipment);
   return {
     source: 'opengym',
     source_id: String(pick(raw, 'id', 'slug', 'uid', 'key') ?? fallbackId ?? slug(name)),
@@ -100,7 +129,7 @@ export function mapOpenGym(raw: Raw, fallbackId?: string): MappedExercise | null
     primary_muscles: primary,
     secondary_muscles: secondary.filter((m) => !primary.includes(m)),
     media_path: media,
-    kind: inferKind(name, category, equipment),
+    kind,
   };
 }
 

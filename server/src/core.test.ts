@@ -567,6 +567,16 @@ test('exercise import: openGym records with several spellings of the same fields
   assert.equal(b!.category, 'Core');
   assert.equal(b!.kind, 'timed');
   assert.deepEqual(b!.steps, ['Get into position.', 'Hold your core tight.', 'Breathe.']);
+  const c = mapOpenGym({ id: '0100', name: '3/4 sit-up', bodyPart: 'waist', target: 'abs', equipment: 'body weight', category: 'calisthenics' });
+  assert.equal(c!.name, '3/4 Sit-up');
+  const d = mapOpenGym({ id: '0200', name: 'hip flexor stretch', bodyPart: 'upper legs', target: 'hip flexors', category: 'stretching', hold: true });
+  assert.equal(d!.category, 'Stretching and mobility');
+  assert.equal(d!.kind, 'timed');
+  const e = mapOpenGym({ id: '0300', name: 'barbell hip thrust', bodyPart: 'upper legs', target: 'glutes', equipment: 'barbell', category: 'strength' });
+  assert.equal(e!.category, 'Glutes');
+  const f = mapOpenGym({ id: '0400', name: 'jump rope', bodyPart: 'full body', target: 'cardiovascular system', category: 'cardio' });
+  assert.equal(f!.category, 'Cardio');
+  assert.equal(f!.kind, 'cardio');
   assert.equal(mapOpenGym({ id: 1 }), null); // no name, nothing to import
 });
 
@@ -616,6 +626,46 @@ test('exercise database import: merges with starter exercises, bulk-inserts the 
   assert.equal(arrays.length, 11);
   assert.ok(arrays.every((a) => a.length === 2)); // one entry per new exercise in every column
   assert.match(insert.sql, /ON CONFLICT \(source, source_id\) WHERE source IS NOT NULL DO UPDATE/);
+});
+
+import { decodeOpenGymCatalog, OPENGYM_CATALOG_COUNT } from './opengym-catalog.ts';
+import { OPENGYM_SEED_COUNT, seedExercises } from './seed.ts';
+
+test('openGym bundled catalog: 5,632 clean text-only entries, seeded when missing and skipped when present', async () => {
+  assert.equal(OPENGYM_CATALOG_COUNT, OPENGYM_SEED_COUNT);
+  assert.equal(OPENGYM_CATALOG_COUNT, 5632);
+  const catalog = decodeOpenGymCatalog();
+  assert.equal(catalog.length, 5632);
+  assert.ok(catalog.every((e) => e.source === 'opengym' && e.name.length > 0 && e.steps.length > 0 && e.description && e.media_path === null));
+
+  let insertedTotal = 0;
+  const dbMissing = {
+    query: async (sql: string, params: unknown[] = []) => {
+      if (sql.includes('SELECT 1 FROM exercises')) return { rows: [{ '?column?': 1 }] };
+      if (sql.includes("source = 'opengym'")) return { rows: [{ n: 0 }] };
+      if (sql.includes('FROM exercises WHERE owner_id IS NULL AND source IS NULL')) return { rows: [] };
+      if (sql.includes('INSERT INTO exercises (owner_id')) {
+        const names = params[0] as string[];
+        insertedTotal += names.length;
+        return { rows: names.map(() => ({ inserted: true })) };
+      }
+      return { rows: [] };
+    },
+  } as unknown as Db;
+  await seedExercises(dbMissing);
+  assert.equal(insertedTotal, 5632);
+
+  let ranBulk = false;
+  const dbReady = {
+    query: async (sql: string) => {
+      if (sql.includes('SELECT 1 FROM exercises')) return { rows: [{ '?column?': 1 }] };
+      if (sql.includes("source = 'opengym'")) return { rows: [{ n: 5632 }] };
+      if (sql.includes('INSERT INTO exercises (owner_id')) ranBulk = true;
+      return { rows: [] };
+    },
+  } as unknown as Db;
+  await seedExercises(dbReady);
+  assert.equal(ranBulk, false);
 });
 
 test('access: profile is its own permission, separate from workouts', async () => {

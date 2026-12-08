@@ -1,5 +1,7 @@
+import { upsertExercises } from "./exercise-db.js";
 import { categoryFor } from "./exercise-import.js";
 import { GUIDES } from "./starter-guides.js";
+export const OPENGYM_SEED_COUNT = 5632;
 // [name, primary muscles, secondary muscles, equipment, kind, per side]
 const STARTER = [
     ['Barbell Bench Press', ['chest'], ['triceps', 'shoulders'], 'barbell', 'weights', false],
@@ -58,4 +60,10 @@ export async function seedExercises(db) {
         names.map((n) => GUIDES[n]?.[0] ?? null),
         names.map((n) => JSON.stringify(GUIDES[n]?.[1] ?? [])),
     ]);
+    // Seed the bundled 5,632-exercise openGym text catalogue if not already populated in PostgreSQL.
+    const openRes = await db.query(`SELECT count(*)::int AS n FROM exercises WHERE owner_id IS NULL AND source = 'opengym'`);
+    if (Number(openRes.rows[0]?.n ?? 0) < OPENGYM_SEED_COUNT) {
+        const { decodeOpenGymCatalog } = await import("./opengym-catalog.js");
+        await upsertExercises(db, decodeOpenGymCatalog());
+    }
 }
