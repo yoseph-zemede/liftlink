@@ -3,8 +3,9 @@ import { config } from "./config.js";
 import { pool } from "./db.js";
 import { HttpError } from "./access.js";
 import { mediaKind, mediaUrl } from "./exercise-import.js";
-// The catalogue everyone can use, a person's own exercises, and custom ones from trainers they work with.
+// The catalogue everyone can use (restricted to video-backed global exercises), a person's own exercises, and custom ones from trainers they work with.
 const VISIBLE = `(owner_id IS NULL OR owner_id = $1 OR owner_id IN (SELECT trainer_id FROM coach_links WHERE trainee_id = $1 AND status = 'active'))`;
+const LISTABLE = `((owner_id IS NULL AND (media_url IS NOT NULL OR media_path IS NOT NULL)) OR owner_id = $1 OR owner_id IN (SELECT trainer_id FROM coach_links WHERE trainee_id = $1 AND status = 'active'))`;
 const likeEscape = (s) => s.replace(/[\\%_]/g, '\\$&');
 /** The full record for the detail screen, with the media address worked out from where media is hosted. */
 function present(r) {
@@ -25,7 +26,7 @@ export function registerLibraryRoutes(app) {
         const { rows } = await pool.query(`SELECT id, owner_id, name, category, equipment, kind, per_side, primary_muscles,
               (media_path IS NOT NULL OR media_url IS NOT NULL) AS has_media
        FROM exercises
-       WHERE ${VISIBLE}
+       WHERE ${LISTABLE}
          AND ($2::text IS NULL OR name ILIKE $2 OR equipment ILIKE $2
               OR array_to_string(primary_muscles, ' ') ILIKE $2 OR array_to_string(secondary_muscles, ' ') ILIKE $2)
          AND ($3::text IS NULL OR $3 = ANY(primary_muscles) OR $3 = ANY(secondary_muscles))
@@ -37,8 +38,8 @@ export function registerLibraryRoutes(app) {
     // Categories and equipment with counts, so the app can offer filters that always lead somewhere.
     app.get('/api/exercises/meta', async (req) => {
         const [categories, equipment] = await Promise.all([
-            pool.query(`SELECT category AS name, count(*)::int AS count FROM exercises WHERE ${VISIBLE} AND category IS NOT NULL GROUP BY category ORDER BY count(*) DESC, category`, [req.user.id]),
-            pool.query(`SELECT equipment AS name, count(*)::int AS count FROM exercises WHERE ${VISIBLE} AND equipment IS NOT NULL GROUP BY equipment ORDER BY count(*) DESC, equipment LIMIT 30`, [req.user.id]),
+            pool.query(`SELECT category AS name, count(*)::int AS count FROM exercises WHERE ${LISTABLE} AND category IS NOT NULL GROUP BY category ORDER BY count(*) DESC, category`, [req.user.id]),
+            pool.query(`SELECT equipment AS name, count(*)::int AS count FROM exercises WHERE ${LISTABLE} AND equipment IS NOT NULL GROUP BY equipment ORDER BY count(*) DESC, equipment LIMIT 30`, [req.user.id]),
         ]);
         return { categories: categories.rows, equipment: equipment.rows, media_configured: Boolean(config.mediaBaseUrl) };
     });

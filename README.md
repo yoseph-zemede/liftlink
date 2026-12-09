@@ -1,8 +1,9 @@
 # LiftLink
 
 A Telegram Mini App for tracking gym training, for trainees and the trainers who follow them.
-The feature set follows [openGym](https://github.com/DuarteSantos8/openGym); LiftLink bundles openGym's
-text-only exercise catalogue (AGPL v3 / ExerciseDB MIT entries) with no proprietary openGym media assets.
+The feature set follows [openGym](https://github.com/DuarteSantos8/openGym); LiftLink seeds a
+YouTube video-backed exercise catalogue from [UNBROKEN FITNESS SOLUTIONS](https://www.youtube.com/@UNBROKENFITNESSSOLUTIONS/videos)
+enriched with openGym descriptions, step-by-step instructions, and muscle metadata.
 
 You need three free things: a **Telegram bot**, a **PostgreSQL database** (Neon), and a **host** for the app
 (Render recommended; Vercel and your own computer with ngrok also work).
@@ -117,9 +118,9 @@ tinted backgrounds) is derived. `npm test` checks the contrast of text, buttons 
 ## Exercise library
 
 Plan, then Exercises: browse by category (chest, back, legs and so on), filter by equipment, search by name or muscle,
-and open any exercise for its demonstration, description and step-by-step instructions. On startup, LiftLink seeds its
-33 starter exercises together with the full 5,632-exercise openGym text catalogue (names, categories, target/secondary
-muscles, equipment, descriptions, and step-by-step instructions — excluding licensed Gym Visual media).
+and open any exercise for its embedded YouTube demonstration, description and step-by-step instructions. On startup, LiftLink
+seeds the 1,100-exercise video-backed catalogue (sourced from `@UNBROKENFITNESSSOLUTIONS/videos` and enriched with
+matched openGym metadata) and removes any unreferenced global exercises that do not have a video.
 
 ### Importing the openGym library
 

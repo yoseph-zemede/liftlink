@@ -606,12 +606,13 @@ test('exercise categories, media addresses and field report', () => {
 import { upsertExercises } from './exercise-db.ts';
 import { assertCanView as assertView } from './access.ts';
 
-test('exercise database import: merges with starter exercises, bulk-inserts the rest, arrays line up', async () => {
+test('exercise database import: merges with starter/legacy exercises, bulk-inserts the rest, arrays line up', async () => {
   const calls: { sql: string; params: unknown[] }[] = [];
   const db = {
     query: async (sql: string, params: unknown[]) => {
       calls.push({ sql, params });
-      if (sql.includes('FROM exercises WHERE owner_id IS NULL AND source IS NULL')) return { rows: [{ id: 'starter-bench', name: 'Barbell Bench Press' }] };
+      if (sql.includes('FROM exercises WHERE owner_id IS NULL')) return { rows: [{ id: 'starter-bench', name: 'Barbell Bench Press' }] };
+      if (sql.includes('UPDATE exercises SET source')) return { rows: [], rowCount: 1 };
       if (sql.includes('INSERT INTO exercises')) return { rows: (params[0] as string[]).map((_, i) => ({ inserted: i !== 1 })) }; // pretend the second one already existed
       return { rows: [] };
     },
@@ -623,49 +624,75 @@ test('exercise database import: merges with starter exercises, bulk-inserts the 
   assert.equal(merge.params[0], 'starter-bench');
   const insert = calls.find((c) => c.sql.includes('INSERT INTO exercises'))!;
   const arrays = insert.params as unknown[][];
-  assert.equal(arrays.length, 11);
+  assert.equal(arrays.length, 13);
   assert.ok(arrays.every((a) => a.length === 2)); // one entry per new exercise in every column
   assert.match(insert.sql, /ON CONFLICT \(source, source_id\) WHERE source IS NOT NULL DO UPDATE/);
 });
 
-import { decodeOpenGymCatalog, OPENGYM_CATALOG_COUNT } from './opengym-catalog.ts';
-import { OPENGYM_SEED_COUNT, seedExercises } from './seed.ts';
+import { decodeVideoCatalog, VIDEO_CATALOG_COUNT } from './video-catalog.ts';
+import { VIDEO_SEED_COUNT, seedExercises } from './seed.ts';
 
-test('openGym bundled catalog: 5,632 clean text-only entries, seeded when missing and skipped when present', async () => {
-  assert.equal(OPENGYM_CATALOG_COUNT, OPENGYM_SEED_COUNT);
-  assert.equal(OPENGYM_CATALOG_COUNT, 5632);
-  const catalog = decodeOpenGymCatalog();
-  assert.equal(catalog.length, 5632);
-  assert.ok(catalog.every((e) => e.source === 'opengym' && e.name.length > 0 && e.steps.length > 0 && e.description && e.media_path === null));
+test('video exercise catalog: 1,100 YouTube-backed exercises, seeded cleanly and prunes unreferenced video-less rows', async () => {
+  assert.equal(VIDEO_CATALOG_COUNT, VIDEO_SEED_COUNT);
+  assert.equal(VIDEO_CATALOG_COUNT, 1100);
+  const catalog = decodeVideoCatalog();
+  assert.equal(catalog.length, 1100);
+
+  const sourceIds = new Set<string>();
+  const nameKeys = new Set<string>();
+  for (const e of catalog) {
+    assert.equal(e.source, 'unbroken');
+    assert.ok(e.name.length > 0);
+    assert.notEqual(e.category, 'Other');
+    assert.ok(e.primary_muscles.length > 0);
+    assert.ok(e.media_url && e.media_url.startsWith('https://www.youtube.com/watch?v='));
+    assert.equal(mediaKind(e.media_url), 'youtube');
+    assert.equal(mediaUrl(undefined, e.media_url), `https://www.youtube-nocookie.com/embed/${e.source_id}?rel=0&playsinline=1`);
+    assert.ok(!sourceIds.has(e.source_id), `duplicate source_id: ${e.source_id}`);
+    sourceIds.add(e.source_id);
+    const k = exerciseKey(e.name);
+    assert.ok(!nameKeys.has(k), `duplicate exerciseKey: ${e.name}`);
+    nameKeys.add(k);
+  }
 
   let insertedTotal = 0;
+  let prunedVideoLess = false;
   const dbMissing = {
     query: async (sql: string, params: unknown[] = []) => {
-      if (sql.includes('SELECT 1 FROM exercises')) return { rows: [{ '?column?': 1 }] };
-      if (sql.includes("source = 'opengym'")) return { rows: [{ n: 0 }] };
-      if (sql.includes('FROM exercises WHERE owner_id IS NULL AND source IS NULL')) return { rows: [] };
+      if (sql.includes("source = 'unbroken'")) return { rows: [{ n: 0 }] };
+      if (sql.includes('FROM exercises WHERE owner_id IS NULL')) return { rows: [] };
       if (sql.includes('INSERT INTO exercises (owner_id')) {
         const names = params[0] as string[];
         insertedTotal += names.length;
         return { rows: names.map(() => ({ inserted: true })) };
       }
+      if (sql.includes('DELETE FROM exercises e')) {
+        assert.match(sql, /media_url IS NULL/);
+        assert.match(sql, /workout_exercises/);
+        assert.match(sql, /routine_exercises/);
+        assert.match(sql, /personal_records/);
+        prunedVideoLess = true;
+      }
       return { rows: [] };
     },
   } as unknown as Db;
   await seedExercises(dbMissing);
-  assert.equal(insertedTotal, 5632);
+  assert.equal(insertedTotal, 1100);
+  assert.equal(prunedVideoLess, true);
 
   let ranBulk = false;
+  let ranPrune = false;
   const dbReady = {
     query: async (sql: string) => {
-      if (sql.includes('SELECT 1 FROM exercises')) return { rows: [{ '?column?': 1 }] };
-      if (sql.includes("source = 'opengym'")) return { rows: [{ n: 5632 }] };
+      if (sql.includes("source = 'unbroken'")) return { rows: [{ n: 1100 }] };
       if (sql.includes('INSERT INTO exercises (owner_id')) ranBulk = true;
+      if (sql.includes('DELETE FROM exercises e')) ranPrune = true;
       return { rows: [] };
     },
   } as unknown as Db;
   await seedExercises(dbReady);
   assert.equal(ranBulk, false);
+  assert.equal(ranPrune, true);
 });
 
 test('access: profile is its own permission, separate from workouts', async () => {

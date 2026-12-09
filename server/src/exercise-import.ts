@@ -16,6 +16,8 @@ export interface MappedExercise {
   primary_muscles: string[];
   secondary_muscles: string[];
   media_path: string | null;
+  media_url?: string | null;
+  per_side?: boolean;
   kind: 'weights' | 'bodyweight' | 'timed' | 'cardio';
 }
 
