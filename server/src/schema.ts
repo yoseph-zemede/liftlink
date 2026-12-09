@@ -209,11 +209,11 @@ CREATE TABLE IF NOT EXISTS member_profiles (
 ALTER TABLE coach_links ADD COLUMN IF NOT EXISTS can_view_profile boolean NOT NULL DEFAULT true;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS discoverable boolean NOT NULL DEFAULT true;
 
--- Direct invitations from a coach to a registered customer, which the customer accepts or declines.
+-- Direct invitations from a coach or coaching requests from a trainee on the coach_links table.
 ALTER TABLE coach_links ADD COLUMN IF NOT EXISTS invited_at timestamptz;
 ALTER TABLE coach_links ADD COLUMN IF NOT EXISTS responded_at timestamptz;
 ALTER TABLE coach_links DROP CONSTRAINT IF EXISTS coach_links_status_check;
-ALTER TABLE coach_links ADD CONSTRAINT coach_links_status_check CHECK (status IN ('pending', 'invited', 'active', 'declined', 'ended'));
+ALTER TABLE coach_links ADD CONSTRAINT coach_links_status_check CHECK (status IN ('pending', 'invited', 'requested', 'active', 'declined', 'ended'));
 
 -- Coach profiles and client reviews. One review per client per coach; the server checks they were a real client.
 CREATE TABLE IF NOT EXISTS coach_profiles (

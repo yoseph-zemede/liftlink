@@ -433,7 +433,7 @@ test('home helpers: greeting, initials and the place line', () => {
 });
 
 import { cleanMemberProfile, ageFrom, goalGuidance, FitnessError } from './fitness.ts';
-import { cleanCoachProfile, summarizeRatings, cleanReview, reviewEligibility, inviteDecision, profileCompleteness, CoachError } from './coach.ts';
+import { cleanCoachProfile, summarizeRatings, cleanReview, reviewEligibility, inviteDecision, requestDecision, profileCompleteness, CoachError } from './coach.ts';
 import { mapOpenGym, mapFreeExerciseDb, categoryFor, mediaUrl, mediaKind, describeFields } from './exercise-import.ts';
 
 const TODAY = new Date(Date.UTC(2026, 11, 4, 12));
@@ -552,6 +552,17 @@ test('invitations: duplicates, recent declines and the pending cap are blocked',
   assert.equal(inviteDecision({ status: 'declined', responded_at: new Date(TODAY.getTime() - 3 * day) }, 0, TODAY).action, 'blocked');
   assert.deepEqual(inviteDecision({ status: 'declined', responded_at: new Date(TODAY.getTime() - 20 * day) }, 0, TODAY), { action: 'refresh' });
   assert.deepEqual(inviteDecision({ status: 'ended', responded_at: null }, 0, TODAY), { action: 'refresh' });
+  assert.deepEqual(inviteDecision({ status: 'requested', responded_at: null }, 0, TODAY), { action: 'accept_existing' });
+
+  // Trainee requesting a coach follows the symmetric cooldown, cap, and mutual-match rules.
+  assert.deepEqual(requestDecision(null, 0, TODAY), { action: 'create' });
+  assert.equal(requestDecision({ status: 'active', responded_at: null }, 0, TODAY).action, 'blocked');
+  assert.equal(requestDecision({ status: 'requested', responded_at: null }, 0, TODAY).action, 'blocked');
+  assert.equal(requestDecision(null, 20, TODAY).action, 'blocked');
+  assert.equal(requestDecision({ status: 'declined', responded_at: new Date(TODAY.getTime() - 3 * day) }, 0, TODAY).action, 'blocked');
+  assert.deepEqual(requestDecision({ status: 'declined', responded_at: new Date(TODAY.getTime() - 20 * day) }, 0, TODAY), { action: 'refresh' });
+  assert.deepEqual(requestDecision({ status: 'ended', responded_at: null }, 0, TODAY), { action: 'refresh' });
+  assert.deepEqual(requestDecision({ status: 'invited', responded_at: null }, 0, TODAY), { action: 'accept_existing' });
 });
 
 test('exercise import: openGym records with several spellings of the same fields', () => {
@@ -908,6 +919,9 @@ test('API routes: DELETE with content-type application/json and empty body works
       const existed = photos.delete(id);
       return { rows: [], rowCount: existed ? 1 : 0 };
     }
+    if (sql.includes('UPDATE coach_links SET status = $3, responded_at = now()') && sql.includes('RETURNING trainee_id')) {
+      return { rows: [{ trainee_id: COACH_ID }], rowCount: 1 };
+    }
     if (sql.startsWith('UPDATE coach_links SET status')) return { rows: [], rowCount: 1 };
     if (sql.includes('FROM coach_links WHERE id = $1 AND trainer_id = $2')) return { rows: [{ accepted_at: null }], rowCount: 1 };
     if (sql.startsWith('DELETE FROM coach_links')) return { rows: [], rowCount: 1 };
@@ -989,13 +1003,22 @@ test('API routes: DELETE with content-type application/json and empty body works
         }],
       };
     }
-    if (sql.includes('FROM coach_links cl JOIN users u ON u.id = cl.trainee_id')) {
+    if (sql.includes('WHERE cl.trainer_id = $1 AND cl.status = \'active\'')) {
       return {
         rows: [{
           link_id: ROUTINE_ID, user_id: COACH_ID, first_name: 'Mila', username: 'mila_fit', telegram_id: '777',
           unit: 'kg', gym_name: null, location: null, has_photo: false, photo_updated_at: null,
           can_view_workouts: true, can_view_body: false, can_view_photos: false, can_view_profile: false,
           accepted_at: '2026-12-01T00:00:00Z', last_workout: null, workouts_7d: 0,
+        }],
+      };
+    }
+    if (sql.includes('WHERE cl.trainee_id = $1 AND cl.status IN (\'requested\', \'declined\')')) {
+      return {
+        rows: [{
+          id: ROUTINE_ID, status: 'requested', invited_at: '2026-12-09T00:00:00Z', responded_at: null,
+          coach_id: USER_ID, first_name: 'Anna', full_name: 'Anna Coach', gym_name: 'Iron', location: 'City',
+          has_photo: false, photo_updated_at: null,
         }],
       };
     }
@@ -1017,8 +1040,43 @@ test('API routes: DELETE with content-type application/json and empty body works
         }],
       };
     }
-    if (sql.includes('SELECT status, accepted_at FROM coach_links')) {
-      return { rows: params[1] === COACH_ID ? [{ status: 'active', accepted_at: '2026-12-01T00:00:00Z' }] : [] };
+    if (sql.includes('FROM coach_links WHERE trainer_id = $1 AND trainee_id = $2') && sql.includes('accepted_at')) {
+      return { rows: params[1] === COACH_ID ? [{ id: ROUTINE_ID, status: 'active', accepted_at: '2026-12-01T00:00:00Z' }] : [] };
+    }
+    if (sql.includes('SELECT id, first_name, telegram_id FROM users WHERE id = $1 AND is_trainer = true')) {
+      return { rows: params[0] === USER_ID ? [{ id: USER_ID, first_name: 'Anna', telegram_id: 42 }] : [] };
+    }
+    if (sql.includes('WHERE u.is_trainer = true')) {
+      return {
+        rows: [{
+          user_id: USER_ID, first_name: 'Anna', username: 'anna_coach', full_name: 'Anna Coach',
+          gym_name: 'Iron', location: 'City', bio: 'Strength & conditioning coach',
+          specializations: ['strength'], formats: ['in_person'], years_experience: 5, availability: null,
+          has_photo: false, photo_updated_at: null, relation: 'none', link_id: null,
+          rating_average: 5.0, rating_count: 1,
+        }],
+      };
+    }
+    if (sql.includes('SELECT id, status, responded_at FROM coach_links WHERE trainer_id = $1 AND trainee_id = $2')) {
+      return { rows: [] };
+    }
+    if (sql.includes('SELECT count(*)::int AS n FROM coach_links WHERE trainee_id = $1 AND status = \'requested\'')) {
+      return { rows: [{ n: 0 }] };
+    }
+    if (sql.includes('INSERT INTO coach_links (trainer_id, trainee_id, invite_token, status, invited_at)')) {
+      return { rows: [], rowCount: 1 };
+    }
+    if (sql.includes('WHERE cl.trainer_id = $1 AND cl.status = \'requested\'')) {
+      return {
+        rows: [{
+          id: ROUTINE_ID, invited_at: '2026-12-09T00:00:00Z', trainee_id: COACH_ID,
+          first_name: 'Mila', username: 'mila_fit', gym_name: null, location: null,
+          has_photo: false, photo_updated_at: null,
+        }],
+      };
+    }
+    if (sql.includes('SELECT telegram_id FROM users WHERE id = $1')) {
+      return { rows: [{ telegram_id: 43 }] };
     }
     if (sql.includes('SELECT pin_hash, pin_failed_attempts, pin_locked_until FROM users')) {
       const s = pinState.get(String(params[0]));
@@ -1422,6 +1480,34 @@ test('API routes: DELETE with content-type application/json and empty body works
   assert.equal(unlinkedCoachRes.statusCode, 200);
   assert.equal(unlinkedCoachRes.json().coach.username, null);
   assert.equal(unlinkedCoachRes.json().coach.telegram_id, null);
+
+  // Onboarding defaults new users to trainee (is_trainer: false) even when omitted.
+  const defaultOnboarding = await app.inject({ method: 'POST', url: '/api/onboarding', headers: memberHeaders, payload: { unit: 'kg' } });
+  assert.equal(defaultOnboarding.statusCode, 200);
+
+  // Trainee (and trainer seeking a coach) searches trainers and sends/manages coaching requests.
+  const searchCoaches = await app.inject({ method: 'GET', url: '/api/coaches/search?q=Anna&specialization=strength', headers: memberHeaders });
+  assert.equal(searchCoaches.statusCode, 200);
+  assert.equal(searchCoaches.json()[0].user_id, USER_ID);
+
+  const sendReq = await app.inject({ method: 'POST', url: '/api/coach-requests', headers: memberHeaders, payload: { coach_id: USER_ID } });
+  assert.equal(sendReq.statusCode, 201);
+  assert.equal(sendReq.json().status, 'requested');
+
+  const outReqs = await app.inject({ method: 'GET', url: '/api/coach-requests', headers: memberHeaders });
+  assert.equal(outReqs.statusCode, 200);
+  assert.equal(outReqs.json()[0].coach_id, USER_ID);
+
+  const inReqs = await app.inject({ method: 'GET', url: '/api/coach/requests', headers });
+  assert.equal(inReqs.statusCode, 200);
+  assert.equal(inReqs.json()[0].trainee_id, COACH_ID);
+
+  const acceptReq = await app.inject({ method: 'POST', url: `/api/coach/requests/${ROUTINE_ID}/accept`, headers, payload: {} });
+  assert.equal(acceptReq.statusCode, 200);
+  assert.deepEqual(acceptReq.json(), { ok: true });
+
+  const forbiddenCoachReqs = await app.inject({ method: 'GET', url: '/api/coach/requests', headers: memberHeaders });
+  assert.equal(forbiddenCoachReqs.statusCode, 403);
 
   // Optional 4-digit app lock PIN: set, verify, change, remove, and cooldown on wrong guesses.
   const badPin = await app.inject({ method: 'PUT', url: '/api/me/pin', headers: memberHeaders, payload: { pin: '12ab' } });

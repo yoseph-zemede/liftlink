@@ -6,7 +6,6 @@ import {
   type DiagramPref, type PlateSetup, type SessionMode, type SpeedUnit, type TrainingPrefs, type WeightDecimals,
 } from './store';
 import { SESSION_SCENARIOS } from './workoutFlow';
-import { Trainers } from './Trainers';
 import { MemberProfileCard } from './MemberProfile';
 import { CoachProfileCard } from './CoachProfile';
 import { AppearanceSettings } from './AppearanceSettings';
@@ -484,8 +483,12 @@ export function Settings({ me, onUser, onRefresh, onReset, onLock, onOpenBilling
               <label className="switch" style={{ width: '100%' }}>
                 <input type="checkbox" checked={user.discoverable} disabled={busy} onChange={(e) => patch({ discoverable: e.target.checked })} />
                 <span className="grow">
-                  <strong>Let trainers find me</strong>
-                  <span className="muted">Trainers can search your name and invite you</span>
+                  <strong>Let people find me</strong>
+                  <span className="muted">
+                    {user.is_trainer
+                      ? 'Trainees can search for you and trainers can find you'
+                      : 'Trainers can search your name and invite you'}
+                  </span>
                 </span>
               </label>
             </div>
@@ -493,7 +496,9 @@ export function Settings({ me, onUser, onRefresh, onReset, onLock, onOpenBilling
 
           {user.is_trainer && <CoachProfileCard userId={user.id} name={user.first_name} photoVersion={user.photo_updated_at} onPhotoChange={onRefresh} />}
 
-          <Trainers onChange={onRefresh} />
+          <p className="hint" style={{ marginTop: 14 }}>
+            Looking for a coach or managing what your trainer sees? Open the <strong>Coach</strong> tab in the bottom navigation bar.
+          </p>
         </>
       )}
 

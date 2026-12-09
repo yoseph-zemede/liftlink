@@ -161,16 +161,69 @@ export function reviewEligibility(link: { status: string; accepted_at: Date | st
 }
 
 export const MAX_PENDING_INVITES = 50;
+export const MAX_PENDING_REQUESTS = 20;
 export const REINVITE_AFTER_DECLINE_DAYS = 14;
 
-/** Whether a trainer may send (or resend) an invitation to a registered customer. */
-export function inviteDecision(existing: { status: string; responded_at: Date | string | null } | null, pendingSent: number, now: Date): { action: 'create' | 'refresh' | 'blocked'; reason?: string } {
-  if (existing?.status === 'active') return { action: 'blocked', reason: 'This person is already your client.' };
-  if (existing?.status === 'invited') return { action: 'blocked', reason: 'You have already invited this person. Wait for their answer or cancel the invitation.' };
-  if (pendingSent >= MAX_PENDING_INVITES) return { action: 'blocked', reason: `You have ${MAX_PENDING_INVITES} invitations waiting for an answer. Cancel some before sending more.` };
+export interface LinkDecision {
+  action: 'create' | 'refresh' | 'accept_existing' | 'blocked';
+  reason?: string;
+}
+
+function linkRequestDecision(
+  existing: { status: string; responded_at: Date | string | null } | null,
+  pendingCount: number,
+  now: Date,
+  opts: {
+    selfPendingStatus: 'invited' | 'requested';
+    reversePendingStatus: 'requested' | 'invited';
+    maxPending: number;
+    alreadyActiveMsg: string;
+    alreadyPendingMsg: string;
+    tooManyPendingMsg: string;
+    recentDeclineMsg: string;
+  },
+): LinkDecision {
+  if (existing?.status === 'active') return { action: 'blocked', reason: opts.alreadyActiveMsg };
+  if (existing?.status === opts.selfPendingStatus) return { action: 'blocked', reason: opts.alreadyPendingMsg };
+  if (existing?.status === opts.reversePendingStatus) return { action: 'accept_existing' };
+  if (pendingCount >= opts.maxPending) return { action: 'blocked', reason: opts.tooManyPendingMsg };
   if (existing?.status === 'declined' && existing.responded_at) {
     const days = (now.getTime() - new Date(existing.responded_at).getTime()) / DAY_MS;
-    if (days < REINVITE_AFTER_DECLINE_DAYS) return { action: 'blocked', reason: `This person declined recently. You can invite them again after ${REINVITE_AFTER_DECLINE_DAYS} days.` };
+    if (days < REINVITE_AFTER_DECLINE_DAYS) return { action: 'blocked', reason: opts.recentDeclineMsg };
   }
   return { action: existing ? 'refresh' : 'create' };
+}
+
+/** Whether a trainer may send (or resend) an invitation to a registered customer. */
+export function inviteDecision(
+  existing: { status: string; responded_at: Date | string | null } | null,
+  pendingSent: number,
+  now: Date,
+): LinkDecision {
+  return linkRequestDecision(existing, pendingSent, now, {
+    selfPendingStatus: 'invited',
+    reversePendingStatus: 'requested',
+    maxPending: MAX_PENDING_INVITES,
+    alreadyActiveMsg: 'This person is already your client.',
+    alreadyPendingMsg: 'You have already invited this person. Wait for their answer or cancel the invitation.',
+    tooManyPendingMsg: `You have ${MAX_PENDING_INVITES} invitations waiting for an answer. Cancel some before sending more.`,
+    recentDeclineMsg: `This person declined recently. You can invite them again after ${REINVITE_AFTER_DECLINE_DAYS} days.`,
+  });
+}
+
+/** Whether a trainee (including a trainer seeking their own coach) may request a trainer. */
+export function requestDecision(
+  existing: { status: string; responded_at: Date | string | null } | null,
+  pendingSent: number,
+  now: Date,
+): LinkDecision {
+  return linkRequestDecision(existing, pendingSent, now, {
+    selfPendingStatus: 'requested',
+    reversePendingStatus: 'invited',
+    maxPending: MAX_PENDING_REQUESTS,
+    alreadyActiveMsg: 'You are already training with this coach.',
+    alreadyPendingMsg: 'You already sent a request to this coach. Wait for their reply or cancel it.',
+    tooManyPendingMsg: `You have ${MAX_PENDING_REQUESTS} coaching requests waiting for an answer. Cancel one before sending another.`,
+    recentDeclineMsg: `This coach declined recently. You can send a new request after ${REINVITE_AFTER_DECLINE_DAYS} days.`,
+  });
 }

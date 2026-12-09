@@ -14,7 +14,9 @@ interface Rating { count: number; average: number | null; distribution: number[]
 interface Review { id: string; rating: number; body: string | null; created_at: string; mine: boolean; author: string; verified: boolean }
 interface PublicCoach {
   coach: { id: string; first_name: string; username?: string | null; telegram_id?: string | number | null; gym_name: string | null; location: string | null };
-  profile: CoachData; has_photo: boolean; photo_updated_at?: string | null; rating: Rating; reviews: Review[];
+  profile: CoachData; has_photo: boolean; photo_updated_at?: string | null;
+  relation?: string; link_id?: string | null;
+  rating: Rating; reviews: Review[];
   my_review: { rating: number; body: string | null; anonymous: boolean } | null;
   can_review: { allowed: boolean; reason?: string };
 }
@@ -51,17 +53,55 @@ function StarPicker({ value, onChange }: { value: number; onChange: (n: number) 
 const when = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
 
 /** A coach's page as a client sees it: who they are, how they train, their rating, and real clients' reviews. */
-export function CoachProfileView({ id, onClose }: { id: string; onClose: () => void }) {
+export function CoachProfileView({ id, onClose, onRequestChange }: { id: string; onClose: () => void; onRequestChange?: () => void }) {
   const [d, setD] = useState<PublicCoach | null>(null);
   const [err, setErr] = useState('');
   const [rating, setRating] = useState(0);
   const [body, setBody] = useState('');
   const [anonymous, setAnonymous] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [reqBusy, setReqBusy] = useState(false);
   const [msg, setMsg] = useState('');
+  const [reqMsg, setReqMsg] = useState('');
 
   const load = () => api<PublicCoach>(`/coaches/${id}`).then((x) => { setD(x); setRating(x.my_review?.rating ?? 0); setBody(x.my_review?.body ?? ''); setAnonymous(x.my_review?.anonymous ?? false); }).catch((e: Error) => setErr(e.message));
   useEffect(() => { void load(); }, [id]);
+
+  async function requestCoaching() {
+    if (!d) return;
+    setReqBusy(true); setReqMsg('');
+    try {
+      const res = await api<{ status: string }>('/coach-requests', { body: { coach_id: d.coach.id } });
+      setReqMsg(res.status === 'active' ? `You are now linked with ${d.profile.full_name || d.coach.first_name}.` : 'Coaching request sent.');
+      await load();
+      onRequestChange?.();
+    } catch (e) { setReqMsg((e as Error).message); }
+    setReqBusy(false);
+  }
+
+  async function cancelRequest() {
+    if (!d?.link_id) return;
+    setReqBusy(true); setReqMsg('');
+    try {
+      await api(`/coach-requests/${d.link_id}`, { method: 'DELETE' });
+      setReqMsg('Request cancelled.');
+      await load();
+      onRequestChange?.();
+    } catch (e) { setReqMsg((e as Error).message); }
+    setReqBusy(false);
+  }
+
+  async function acceptInvite() {
+    if (!d?.link_id) return;
+    setReqBusy(true); setReqMsg('');
+    try {
+      await api(`/invitations/${d.link_id}/accept`, { method: 'POST', body: {} });
+      setReqMsg(`You are now linked with ${d.profile.full_name || d.coach.first_name}.`);
+      await load();
+      onRequestChange?.();
+    } catch (e) { setReqMsg((e as Error).message); }
+    setReqBusy(false);
+  }
 
   async function submit() {
     if (!rating) { setMsg('Choose a rating from 1 to 5 stars.'); return; }
@@ -111,6 +151,25 @@ export function CoachProfileView({ id, onClose }: { id: string; onClose: () => v
           Chat on Telegram
         </button>
       )}
+      {d.relation !== 'active' && d.can_review?.reason !== 'This is your own profile.' && (
+        <div className="row" style={{ marginTop: 12 }}>
+          {d.relation === 'requested' && d.link_id ? (
+            <>
+              <span className="tag">Request pending</span>
+              <button type="button" className="ghost danger fit" disabled={reqBusy} onClick={cancelRequest}>Cancel request</button>
+            </>
+          ) : d.relation === 'invited' && d.link_id ? (
+            <button type="button" className="primary" disabled={reqBusy} onClick={acceptInvite}>
+              {reqBusy ? 'Accepting…' : 'Accept coaching invitation'}
+            </button>
+          ) : (
+            <button type="button" className="primary" disabled={reqBusy} onClick={requestCoaching}>
+              {reqBusy ? 'Sending…' : 'Ask to be my trainer'}
+            </button>
+          )}
+        </div>
+      )}
+      {reqMsg && <p className="notice" role="status">{reqMsg}</p>}
 
       <p className="chips-inline" style={{ marginTop: 12 }}>
         {p.years_experience != null && <span className="tag">{p.years_experience} {p.years_experience === 1 ? 'year' : 'years'} of experience</span>}

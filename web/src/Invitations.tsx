@@ -56,7 +56,7 @@ interface Found { user_id: string; first_name: string; username: string | null; 
 interface Sent { id: string; trainee_id: string; status: 'invited' | 'declined'; first_name: string; gym_name: string | null; location: string | null; has_photo?: boolean; photo_updated_at?: string | null }
 
 /** A coach finds people already on the platform and invites them directly, and sees invitations still waiting. */
-export function FindClients() {
+export function FindClients({ onAccepted }: { onAccepted?: () => void } = {}) {
   const [q, setQ] = useState('');
   const [results, setResults] = useState<Found[] | null>(null);
   const [sent, setSent] = useState<Sent[]>([]);
@@ -74,9 +74,15 @@ export function FindClients() {
   async function invite(f: Found) {
     setErr(''); setMsg('');
     try {
-      await api('/coach/invitations', { body: { user_id: f.user_id } });
-      setMsg(`Invitation sent to ${f.first_name}. They can accept or decline in the app.`);
-      setResults((cur) => cur?.map((x) => (x.user_id === f.user_id ? { ...x, relation: 'invited' } : x)) ?? null);
+      const res = await api<{ status?: string }>('/coach/invitations', { body: { user_id: f.user_id } });
+      if (res.status === 'active') {
+        setMsg(`${f.first_name} is now your client.`);
+        setResults((cur) => cur?.filter((x) => x.user_id !== f.user_id) ?? null);
+        onAccepted?.();
+      } else {
+        setMsg(`Invitation sent to ${f.first_name}. They can accept or decline in the app.`);
+        setResults((cur) => cur?.map((x) => (x.user_id === f.user_id ? { ...x, relation: 'invited' } : x)) ?? null);
+      }
       await loadSent();
     } catch (e) { setErr((e as Error).message); }
   }
@@ -96,7 +102,13 @@ export function FindClients() {
             <li key={r.user_id} className="person">
               <UserAvatar id={r.user_id} name={r.first_name} has={r.has_photo} version={r.photo_updated_at} />
               <span className="grow"><strong>{r.first_name}{r.username && <span className="muted"> @{r.username}</span>}</strong></span>
-              {r.relation === 'invited' ? <span className="tag">Invited</span> : <button className="secondary fit" onClick={() => invite(r)}>{r.relation === 'declined' || r.relation === 'ended' ? 'Invite again' : 'Invite'}</button>}
+              {r.relation === 'invited' ? (
+                <span className="tag">Invited</span>
+              ) : (
+                <button className="secondary fit" onClick={() => invite(r)}>
+                  {r.relation === 'requested' ? 'Accept request' : r.relation === 'declined' || r.relation === 'ended' ? 'Invite again' : 'Invite'}
+                </button>
+              )}
             </li>
           ))}
         </ul>

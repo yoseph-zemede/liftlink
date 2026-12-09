@@ -290,6 +290,7 @@ export function buildApp() {
             pool.query(`SELECT (SELECT count(*) FROM coach_links WHERE trainer_id = $1 AND status = 'active')::int AS clients,
                 (SELECT count(*) FROM coach_links WHERE trainee_id = $1 AND status = 'active')::int AS trainers,
                 (SELECT count(*) FROM coach_links WHERE trainee_id = $1 AND status = 'invited')::int AS invitations,
+                (SELECT count(*) FROM coach_links WHERE trainer_id = $1 AND status = 'requested')::int AS coach_requests,
                 EXISTS (SELECT 1 FROM member_profiles WHERE user_id = $1) AS has_profile`, [req.user.id]),
             loadBillingRuntime(),
         ]);
@@ -317,11 +318,11 @@ export function buildApp() {
        RETURNING id, category, message, status, created_at`, [req.user.id, b.category, b.message]);
         return reply.code(201).send(rows[0]);
     });
-    // First-run setup: role and unit. Gym and location are optional (moved to Coach profile).
+    // First-run setup: new users start as trainees (is_trainer defaults to false) and choose their weight unit.
     app.post('/api/onboarding', async (req) => {
         const b = z
             .object({
-            is_trainer: z.boolean(),
+            is_trainer: z.boolean().default(false),
             gym_name: z.string().optional(),
             location: z.string().optional(),
             unit: z.enum(['kg', 'lb']).default('kg'),

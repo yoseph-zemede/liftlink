@@ -5,7 +5,7 @@ import { config } from "./config.js";
 import { pool } from "./db.js";
 import { activeLink, assertCanView, HttpError } from "./access.js";
 import { ageFrom, cleanMemberProfile, FitnessError, goalGuidance } from "./fitness.js";
-import { cleanCoachProfile, cleanReview, CoachError, inviteDecision, profileCompleteness, reviewEligibility, summarizeRatings, } from "./coach.js";
+import { cleanCoachProfile, cleanReview, CoachError, inviteDecision, profileCompleteness, requestDecision, reviewEligibility, summarizeRatings, } from "./coach.js";
 import { decodeJpeg, MAX_THUMB_BYTES } from "./photos.js";
 import { hashPin, PIN_RE, verifyPin } from "./pin.js";
 const uuid = z.string().uuid();
@@ -99,6 +99,11 @@ export function registerPeopleRoutes(app) {
         const decision = inviteDecision(existing, pending, new Date());
         if (decision.action === 'blocked')
             throw new HttpError(409, decision.reason);
+        if (decision.action === 'accept_existing') {
+            await pool.query(`UPDATE coach_links SET status = 'active', responded_at = now(), accepted_at = COALESCE(accepted_at, now()) WHERE id = $1`, [existing.id]);
+            await notify(target.telegram_id, `${req.user.first_name} accepted your coaching request! Open the app to connect.`);
+            return reply.code(200).send({ ok: true, status: 'active' });
+        }
         if (decision.action === 'create') {
             await pool.query(`INSERT INTO coach_links (trainer_id, trainee_id, invite_token, status, invited_at) VALUES ($1, $2, $3, 'invited', now())`, [req.user.id, user_id, randomBytes(16).toString('base64url')]);
         }
@@ -108,6 +113,126 @@ export function registerPeopleRoutes(app) {
         await notify(target.telegram_id, `${req.user.first_name} invited you to train together on LiftLink. Open the app to accept or decline.`);
         return reply.code(201).send({ ok: true });
     });
+    // ===================== trainee search & coaching requests =====================
+    // Any member (including trainers seeking a coach) browses or searches discoverable trainers.
+    app.get('/api/coaches/search', async (req) => {
+        const { q, specialization } = z
+            .object({
+            q: z.string().trim().max(60).optional(),
+            specialization: z.string().trim().max(40).optional(),
+        })
+            .parse(req.query);
+        const cleanedQ = q ? q.replace(/^@/, '').trim() : '';
+        const term = cleanedQ ? `%${likeEscape(cleanedQ)}%` : null;
+        const prefix = cleanedQ ? `${likeEscape(cleanedQ)}%` : null;
+        const spec = specialization?.trim() || null;
+        const { rows } = await pool.query(`SELECT u.id AS user_id, u.first_name, u.username, cp.full_name,
+              COALESCE(cp.gym_name, u.gym_name) AS gym_name,
+              COALESCE(cp.location, u.location) AS location,
+              cp.bio, COALESCE(cp.specializations, '{}') AS specializations,
+              COALESCE(cp.formats, '{}') AS formats, cp.years_experience, cp.availability,
+              (u.photo IS NOT NULL) AS has_photo, u.photo_updated_at,
+              COALESCE(cl.status, 'none') AS relation, cl.id AS link_id,
+              (SELECT round(avg(rating)::numeric, 1) FROM coach_reviews WHERE coach_id = u.id) AS rating_average,
+              (SELECT count(*) FROM coach_reviews WHERE coach_id = u.id)::int AS rating_count
+       FROM users u
+       LEFT JOIN coach_profiles cp ON cp.user_id = u.id
+       LEFT JOIN coach_links cl ON cl.trainer_id = u.id AND cl.trainee_id = $1
+       WHERE u.is_trainer = true
+         AND u.id <> $1
+         AND u.onboarded_at IS NOT NULL
+         AND u.discoverable
+         AND ($2::text IS NULL
+              OR u.first_name ILIKE $2
+              OR u.username ILIKE $2
+              OR COALESCE(cp.full_name, '') ILIKE $2
+              OR COALESCE(cp.gym_name, u.gym_name, '') ILIKE $2
+              OR COALESCE(cp.location, u.location, '') ILIKE $2
+              OR COALESCE(cp.bio, '') ILIKE $2)
+         AND ($4::text IS NULL OR $4 = ANY(COALESCE(cp.specializations, '{}')))
+       ORDER BY (COALESCE(cl.status, 'none') = 'active') DESC,
+                (CASE WHEN $3::text IS NOT NULL AND (u.first_name ILIKE $3 OR COALESCE(cp.full_name, '') ILIKE $3 OR u.username ILIKE $3) THEN 1 ELSE 0 END) DESC,
+                (SELECT count(*) FROM coach_reviews WHERE coach_id = u.id) DESC,
+                (cp.bio IS NOT NULL) DESC,
+                u.first_name
+       LIMIT 30`, [req.user.id, term, prefix, spec]);
+        return rows;
+    });
+    // A trainee (or a trainer wanting their own coach) sends a coaching request to a trainer.
+    app.post('/api/coach-requests', async (req, reply) => {
+        const { coach_id } = z.object({ coach_id: uuid }).parse(req.body);
+        if (coach_id === req.user.id)
+            throw new HttpError(400, 'You cannot ask yourself to be your coach.');
+        const coach = (await pool.query(`SELECT id, first_name, telegram_id FROM users WHERE id = $1 AND is_trainer = true AND onboarded_at IS NOT NULL AND discoverable`, [coach_id])).rows[0];
+        if (!coach)
+            throw new HttpError(404, 'That trainer was not found.');
+        const existing = (await pool.query(`SELECT id, status, responded_at FROM coach_links WHERE trainer_id = $1 AND trainee_id = $2`, [coach_id, req.user.id])).rows[0] ?? null;
+        const pending = (await pool.query(`SELECT count(*)::int AS n FROM coach_links WHERE trainee_id = $1 AND status = 'requested'`, [req.user.id])).rows[0].n;
+        const decision = requestDecision(existing, pending, new Date());
+        if (decision.action === 'blocked')
+            throw new HttpError(409, decision.reason);
+        if (decision.action === 'accept_existing') {
+            await pool.query(`UPDATE coach_links SET status = 'active', responded_at = now(), accepted_at = COALESCE(accepted_at, now()) WHERE id = $1`, [existing.id]);
+            await notify(coach.telegram_id, `${req.user.first_name} accepted your coaching invitation and is now your client.`);
+            return reply.code(200).send({ ok: true, status: 'active' });
+        }
+        if (decision.action === 'create') {
+            await pool.query(`INSERT INTO coach_links (trainer_id, trainee_id, invite_token, status, invited_at)
+         VALUES ($1, $2, $3, 'requested', now())`, [coach_id, req.user.id, randomBytes(16).toString('base64url')]);
+        }
+        else {
+            await pool.query(`UPDATE coach_links SET status = 'requested', invited_at = now(), responded_at = NULL WHERE id = $1`, [existing.id]);
+        }
+        await notify(coach.telegram_id, `${req.user.first_name} sent you a coaching request on LiftLink. Open the Clients tab to accept or decline.`);
+        return reply.code(201).send({ ok: true, status: 'requested' });
+    });
+    app.get('/api/coach-requests', async (req) => {
+        const { rows } = await pool.query(`SELECT cl.id, cl.status, cl.invited_at, cl.responded_at, u.id AS coach_id, u.first_name,
+              cp.full_name, COALESCE(cp.gym_name, u.gym_name) AS gym_name, COALESCE(cp.location, u.location) AS location,
+              (u.photo IS NOT NULL) AS has_photo, u.photo_updated_at
+       FROM coach_links cl
+       JOIN users u ON u.id = cl.trainer_id
+       LEFT JOIN coach_profiles cp ON cp.user_id = u.id
+       WHERE cl.trainee_id = $1 AND cl.status IN ('requested', 'declined') AND cl.invited_at IS NOT NULL
+       ORDER BY cl.invited_at DESC LIMIT 30`, [req.user.id]);
+        return rows;
+    });
+    app.delete('/api/coach-requests/:id', async (req, reply) => {
+        const { id } = z.object({ id: uuid }).parse(req.params);
+        const link = (await pool.query(`SELECT accepted_at FROM coach_links WHERE id = $1 AND trainee_id = $2 AND status = 'requested'`, [id, req.user.id])).rows[0];
+        if (!link)
+            throw new HttpError(404, 'Coaching request not found.');
+        if (link.accepted_at)
+            await pool.query(`UPDATE coach_links SET status = 'ended' WHERE id = $1`, [id]);
+        else
+            await pool.query(`DELETE FROM coach_links WHERE id = $1`, [id]);
+        return reply.code(204).send();
+    });
+    // Incoming coaching requests seen by trainers in their Clients tab.
+    app.get('/api/coach/requests', async (req) => {
+        requireTrainer(req);
+        const { rows } = await pool.query(`SELECT cl.id, cl.invited_at, u.id AS trainee_id, u.first_name, u.username, u.gym_name, u.location,
+              (u.photo IS NOT NULL) AS has_photo, u.photo_updated_at
+       FROM coach_links cl JOIN users u ON u.id = cl.trainee_id
+       WHERE cl.trainer_id = $1 AND cl.status = 'requested'
+       ORDER BY cl.invited_at DESC LIMIT 50`, [req.user.id]);
+        return rows;
+    });
+    async function respondCoachRequest(req, accept) {
+        requireTrainer(req);
+        const { id } = z.object({ id: uuid }).parse(req.params);
+        const { rows } = await pool.query(`UPDATE coach_links SET status = $3, responded_at = now(), accepted_at = CASE WHEN $4 THEN now() ELSE accepted_at END
+       WHERE id = $1 AND trainer_id = $2 AND status = 'requested' RETURNING trainee_id`, [id, req.user.id, accept ? 'active' : 'declined', accept]);
+        if (!rows[0])
+            throw new HttpError(404, 'This coaching request is no longer open.');
+        const t = (await pool.query(`SELECT telegram_id FROM users WHERE id = $1`, [rows[0].trainee_id])).rows[0];
+        await notify(t.telegram_id, accept
+            ? `${req.user.first_name} accepted your coaching request! Open the Coach tab to chat or manage sharing.`
+            : `${req.user.first_name} declined your coaching request.`);
+        return { ok: true };
+    }
+    app.post('/api/coach/requests/:id/accept', async (req) => respondCoachRequest(req, true));
+    app.post('/api/coach/requests/:id/decline', async (req) => respondCoachRequest(req, false));
     app.get('/api/coach/invitations', async (req) => {
         requireTrainer(req);
         const { rows } = await pool.query(`SELECT cl.id, cl.status, cl.invited_at, cl.responded_at, u.id AS trainee_id, u.first_name, u.gym_name, u.location,
@@ -263,7 +388,7 @@ export function registerPeopleRoutes(app) {
         const r = (await pool.query(`SELECT ${PROFILE_COLUMNS} FROM coach_profiles WHERE user_id = $1`, [id])).rows[0];
         const reviews = (await pool.query(`SELECT r.id, r.rating, r.body, r.anonymous, r.created_at, r.client_id, u.first_name
          FROM coach_reviews r JOIN users u ON u.id = r.client_id WHERE r.coach_id = $1 ORDER BY r.created_at DESC LIMIT 30`, [id])).rows;
-        const link = (await pool.query(`SELECT status, accepted_at FROM coach_links WHERE trainer_id = $1 AND trainee_id = $2`, [id, req.user.id])).rows[0] ?? null;
+        const link = (await pool.query(`SELECT id, status, accepted_at FROM coach_links WHERE trainer_id = $1 AND trainee_id = $2`, [id, req.user.id])).rows[0] ?? null;
         const isLinkedClient = link?.status === 'active';
         const mine = reviews.find((x) => x.client_id === req.user.id) ?? null;
         const profile = cleanCoachProfile(r ?? {});
@@ -279,6 +404,8 @@ export function registerPeopleRoutes(app) {
             profile,
             has_photo: Boolean(coach.has_photo),
             photo_updated_at: coach.photo_updated_at ?? null,
+            relation: link?.status ?? 'none',
+            link_id: link?.id ?? null,
             rating: await ratingOf(id),
             reviews: reviews.map((x) => ({
                 id: x.id, rating: x.rating, body: x.body, created_at: x.created_at, mine: x.client_id === req.user.id,

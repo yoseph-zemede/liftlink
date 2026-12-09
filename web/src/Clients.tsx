@@ -15,6 +15,11 @@ interface Client {
   can_view_workouts: boolean; can_view_body: boolean; can_view_photos: boolean; can_view_profile: boolean;
 }
 
+interface IncomingRequest {
+  id: string; invited_at: string; trainee_id: string; first_name: string; username: string | null;
+  gym_name: string | null; location: string | null; has_photo?: boolean; photo_updated_at?: string | null;
+}
+
 function ago(iso: string | null) {
   if (!iso) return 'No workouts yet';
   const days = Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000);
@@ -46,15 +51,40 @@ function Assign({ client, onDone }: { client: Client; onDone: (m: string) => voi
   );
 }
 
-/** A trainer's view: who they coach, an invite button, and each client's progress (only what the client shares). */
-export function Clients() {
+/** A trainer's view: incoming coaching requests, active clients (with chat & progress), search and invites. */
+export function Clients({ onChange }: { onChange?: () => void }) {
   const [clients, setClients] = useState<Client[] | null>(null);
+  const [requests, setRequests] = useState<IncomingRequest[]>([]);
   const [selected, setSelected] = useState<Client | null>(null);
+  const [busyReq, setBusyReq] = useState<string | null>(null);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
 
-  const load = () => api<Client[]>('/coach/clients').then(setClients).catch((e: Error) => { setErr(e.message); setClients([]); });
+  const load = async () => {
+    try {
+      const [cList, rList] = await Promise.all([
+        api<Client[]>('/coach/clients'),
+        api<IncomingRequest[]>('/coach/requests'),
+      ]);
+      setClients(cList);
+      setRequests(rList);
+    } catch (e) {
+      setErr((e as Error).message);
+      setClients([]);
+    }
+  };
   useEffect(() => { void load(); }, []);
+
+  async function respondRequest(r: IncomingRequest, accept: boolean) {
+    setErr(''); setMsg(''); setBusyReq(r.id);
+    try {
+      await api(`/coach/requests/${r.id}/${accept ? 'accept' : 'decline'}`, { method: 'POST', body: {} });
+      setMsg(accept ? `${r.first_name} is now your client.` : `Declined request from ${r.first_name}.`);
+      await load();
+      onChange?.();
+    } catch (e) { setErr((e as Error).message); }
+    setBusyReq(null);
+  }
 
   async function invite() {
     setErr('');
@@ -99,6 +129,30 @@ export function Clients() {
       <PageHead title="Clients" sub={clients && clients.length > 0 ? `${clients.length} ${clients.length === 1 ? 'person' : 'people'} you coach` : undefined} />
       {msg && <p className="notice" role="status">{msg}</p>}
       {err && <p className="notice" role="alert">{err}</p>}
+      {requests.length > 0 && (
+        <>
+          <h2>Coaching requests ({requests.length})</h2>
+          <ul className="list">
+            {requests.map((r) => (
+              <li key={r.id} className="person" style={{ flexWrap: 'wrap' }}>
+                <UserAvatar id={r.trainee_id} name={r.first_name} has={r.has_photo} version={r.photo_updated_at} />
+                <span className="grow">
+                  <strong>{r.first_name}{r.username && <span className="muted"> @{r.username}</span>}</strong>
+                  <span className="muted">{[r.gym_name, r.location].filter(Boolean).join(', ') || 'Asked you to be their trainer'}</span>
+                </span>
+                <div className="row" style={{ marginTop: 0 }}>
+                  <button type="button" className="primary fit" style={{ minHeight: 40 }} disabled={busyReq === r.id} onClick={() => respondRequest(r, true)}>
+                    Accept
+                  </button>
+                  <button type="button" className="ghost danger fit" style={{ minHeight: 40 }} disabled={busyReq === r.id} onClick={() => respondRequest(r, false)}>
+                    Decline
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       {clients && clients.length === 0 && (
         <Empty icon="clients" title="No clients yet">Find someone who already uses LiftLink, or send an invite link through Telegram. Once they accept, you see their profile, workouts and progress, as far as they allow.</Empty>
       )}
@@ -135,7 +189,7 @@ export function Clients() {
           ))}
         </ul>
       )}
-      <FindClients />
+      <FindClients onAccepted={() => { void load(); onChange?.(); }} />
       <h2>Invite with a link</h2>
       <p className="muted">For people who are not on LiftLink yet, send an invitation through Telegram.</p>
       <button className="secondary" onClick={invite}>Invite through Telegram</button>

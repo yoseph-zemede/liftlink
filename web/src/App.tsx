@@ -90,7 +90,6 @@ export function App() {
   const setUser = (user: User) => {
     setMe({ ...me, user });
     if (!user.is_trainer && tab === 'clients') setTab('coach');
-    else if (user.is_trainer && tab === 'coach') setTab('clients');
   };
   const lockNow = () => { writeUnlocked(null); setUnlocked(null); };
   const resetAll = (user: User) => {
@@ -98,14 +97,15 @@ export function App() {
     setUnlocked(null);
     setBanner('');
     setTab('train');
-    setMe({ user, clients: 0, trainers: 0, invitations: 0, has_profile: false, startParam: null });
+    setMe({ user, clients: 0, trainers: 0, invitations: 0, coach_requests: 0, has_profile: false, startParam: null });
   };
 
-  const tabs: [Tab, string, IconName][] = [
+  const tabs: [Tab, string, IconName, boolean?][] = [
     ['train', 'Train', 'train'],
     ['plan', 'Plan', 'plan'],
     ['progress', 'Status', 'progress'],
-    me.user.is_trainer ? ['clients', 'Clients', 'clients'] : ['coach', 'Coach', 'clients'],
+    ...(me.user.is_trainer ? [['clients', 'Clients', 'clients', (me.coach_requests ?? 0) > 0] as [Tab, string, IconName, boolean]] : []),
+    ['coach', 'Coach', 'coach', me.invitations > 0],
     ['settings', 'Settings', 'settings'],
   ];
 
@@ -117,7 +117,7 @@ export function App() {
           <div className="notice" role="status">
             <p>{banner}</p>
             <div className="row">
-              <button className="ghost fit" onClick={() => { setTab(me.user.is_trainer ? 'settings' : 'coach'); setBanner(''); }}>Choose what they see</button>
+              <button className="ghost fit" onClick={() => { setTab('coach'); setBanner(''); }}>Choose what they see</button>
               <button className="ghost fit" onClick={() => setBanner('')}>Dismiss</button>
             </div>
           </div>
@@ -140,8 +140,8 @@ export function App() {
         {tab === 'train' && <Workout user={me.user} />}
         {tab === 'plan' && <Plan />}
         {tab === 'progress' && <Progress unit={me.user.unit} />}
-        {tab === 'clients' && me.user.is_trainer && <Clients />}
-        {tab === 'coach' && !me.user.is_trainer && <Trainers standalone onChange={() => void refresh()} />}
+        {tab === 'clients' && me.user.is_trainer && <Clients onChange={() => void refresh()} />}
+        {tab === 'coach' && <Trainers standalone onChange={() => void refresh()} />}
         {tab === 'settings' && <Settings me={me} onUser={setUser} onRefresh={() => void refresh()} onReset={resetAll} onLock={lockNow} onOpenBilling={() => setSubSheet(true)} />}
         </Boundary>
       </main>
@@ -154,9 +154,12 @@ export function App() {
         />
       )}
       <nav aria-label="Main">
-        {tabs.map(([key, label, icon]) => (
+        {tabs.map(([key, label, icon, hasDot]) => (
           <button key={key} aria-current={tab === key ? 'page' : undefined} onClick={() => setTab(key)}>
-            <span className="nav-icon"><Icon name={icon} /></span>
+            <span className="nav-icon">
+              <Icon name={icon} />
+              {hasDot && <span className="nav-dot" aria-label="Notifications" />}
+            </span>
             {label}
           </button>
         ))}
