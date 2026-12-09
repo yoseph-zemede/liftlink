@@ -4,6 +4,7 @@ import { Workout } from './Workout';
 import { Plan } from './Plan';
 import { Progress } from './Progress';
 import { Clients } from './Clients';
+import { Trainers } from './Trainers';
 import { Settings } from './Settings';
 import { Onboarding } from './Onboarding';
 import { InvitationInbox } from './Invitations';
@@ -12,7 +13,7 @@ import { SubscriptionView } from './SubscriptionGate';
 import { Boundary, Icon, PageHead, type IconName } from './ui';
 import type { Me, User } from './types';
 
-type Tab = 'train' | 'plan' | 'progress' | 'clients' | 'settings';
+type Tab = 'train' | 'plan' | 'progress' | 'clients' | 'coach' | 'settings';
 const UNLOCK_KEY = 'll.unlocked';
 const readUnlocked = () => { try { return sessionStorage.getItem(UNLOCK_KEY); } catch { return null; } };
 const writeUnlocked = (uid: string | null) => {
@@ -88,7 +89,8 @@ export function App() {
 
   const setUser = (user: User) => {
     setMe({ ...me, user });
-    if (!user.is_trainer && tab === 'clients') setTab('settings');
+    if (!user.is_trainer && tab === 'clients') setTab('coach');
+    else if (user.is_trainer && tab === 'coach') setTab('clients');
   };
   const lockNow = () => { writeUnlocked(null); setUnlocked(null); };
   const resetAll = (user: User) => {
@@ -103,7 +105,7 @@ export function App() {
     ['train', 'Train', 'train'],
     ['plan', 'Plan', 'plan'],
     ['progress', 'Status', 'progress'],
-    ...(me.user.is_trainer ? [['clients', 'Clients', 'clients'] as [Tab, string, IconName]] : []),
+    me.user.is_trainer ? ['clients', 'Clients', 'clients'] : ['coach', 'Coach', 'clients'],
     ['settings', 'Settings', 'settings'],
   ];
 
@@ -115,7 +117,7 @@ export function App() {
           <div className="notice" role="status">
             <p>{banner}</p>
             <div className="row">
-              <button className="ghost fit" onClick={() => { setTab('settings'); setBanner(''); }}>Choose what they see</button>
+              <button className="ghost fit" onClick={() => { setTab(me.user.is_trainer ? 'settings' : 'coach'); setBanner(''); }}>Choose what they see</button>
               <button className="ghost fit" onClick={() => setBanner('')}>Dismiss</button>
             </div>
           </div>
@@ -128,7 +130,7 @@ export function App() {
             <button className="secondary fit" style={{ minHeight: 36, padding: '0 14px' }} onClick={() => setSubSheet(true)}>Subscribe</button>
           </div>
         )}
-        {me.invitations > 0 && (tab === 'train' || tab === 'settings') && <InvitationInbox onChange={() => void refresh()} />}
+        {me.invitations > 0 && (tab === 'train' || tab === 'coach' || tab === 'settings') && <InvitationInbox onChange={() => void refresh()} />}
         {tab === 'train' && !me.has_profile && !me.user.is_trainer && (
           <div className="notice" role="status">
             <p><strong>Tell us about your goals.</strong> A coach can plan better when they know your goals and measurements.</p>
@@ -139,6 +141,7 @@ export function App() {
         {tab === 'plan' && <Plan />}
         {tab === 'progress' && <Progress unit={me.user.unit} />}
         {tab === 'clients' && me.user.is_trainer && <Clients />}
+        {tab === 'coach' && !me.user.is_trainer && <Trainers standalone onChange={() => void refresh()} />}
         {tab === 'settings' && <Settings me={me} onUser={setUser} onRefresh={() => void refresh()} onReset={resetAll} onLock={lockNow} onOpenBilling={() => setSubSheet(true)} />}
         </Boundary>
       </main>

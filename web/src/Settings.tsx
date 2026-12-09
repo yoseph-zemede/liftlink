@@ -493,7 +493,7 @@ export function Settings({ me, onUser, onRefresh, onReset, onLock, onOpenBilling
 
           {user.is_trainer && <CoachProfileCard userId={user.id} name={user.first_name} photoVersion={user.photo_updated_at} onPhotoChange={onRefresh} />}
 
-          <Trainers />
+          <Trainers onChange={onRefresh} />
         </>
       )}
 

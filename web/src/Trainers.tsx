@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, openTelegramChat } from './api';
 import { UserAvatar } from './Photos';
 import { placeLine } from './home';
+import { Empty, PageHead } from './ui';
 import { CoachProfileView, RatingLine } from './CoachProfile';
 
 interface Trainer {
@@ -18,8 +19,8 @@ const PERMS = [
   ['can_view_photos', 'Progress photos'],
 ] as const;
 
-/** The people coaching you, and exactly what each of them may see. You can stop sharing at any time. */
-export function Trainers() {
+/** The people coaching you, with quick Telegram chat and controls for what each trainer may see. */
+export function Trainers({ standalone = false, onChange }: { standalone?: boolean; onChange?: () => void }) {
   const [trainers, setTrainers] = useState<Trainer[] | null>(null);
   const [err, setErr] = useState('');
   const [viewing, setViewing] = useState<string | null>(null);
@@ -31,12 +32,25 @@ export function Trainers() {
     catch (e) { setErr((e as Error).message); }
   }
 
-  return (
+  const body = (
     <>
-      <h2>Your trainer</h2>
+      {standalone ? (
+        <PageHead
+          title="Coach"
+          sub={trainers && trainers.length > 0 ? `${trainers.length} ${trainers.length === 1 ? 'trainer' : 'trainers'} coaching you` : undefined}
+        />
+      ) : (
+        <h2>Your trainer</h2>
+      )}
       {err && <p className="notice" role="alert">{err}</p>}
       {trainers && trainers.length === 0 && (
-        <p className="muted">No trainer yet. When a trainer invites you and you accept, you choose here what they can see.</p>
+        standalone ? (
+          <Empty icon="clients" title="No coach yet">
+            When a trainer invites you and you accept, you can chat with them on Telegram, view their profile, and choose what they can see.
+          </Empty>
+        ) : (
+          <p className="muted">No trainer yet. When a trainer invites you and you accept, you choose here what they can see.</p>
+        )
       )}
       {trainers?.map((t) => (
         <div className="card" key={t.link_id}>
@@ -70,7 +84,7 @@ export function Trainers() {
           <button className="ghost danger" onClick={async () => {
             if (!confirm(`Stop working with ${t.first_name}?`)) return;
             setErr('');
-            try { await api(`/coach/links/${t.link_id}`, { method: 'DELETE' }); await load(); }
+            try { await api(`/coach/links/${t.link_id}`, { method: 'DELETE' }); await load(); onChange?.(); }
             catch (e) { setErr((e as Error).message); }
           }}>
             Stop working with {t.first_name}
@@ -80,4 +94,6 @@ export function Trainers() {
       {viewing && <CoachProfileView id={viewing} onClose={() => setViewing(null)} />}
     </>
   );
+
+  return standalone ? <section>{body}</section> : body;
 }
