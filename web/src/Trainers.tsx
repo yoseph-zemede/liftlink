@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
-import { api } from './api';
+import { api, openTelegramChat } from './api';
 import { UserAvatar } from './Photos';
 import { placeLine } from './home';
 import { CoachProfileView, RatingLine } from './CoachProfile';
 
 interface Trainer {
-  link_id: string; user_id: string; first_name: string; gym_name: string | null; location: string | null;
+  link_id: string; user_id: string; first_name: string; username: string | null; telegram_id?: string | number | null;
+  gym_name: string | null; location: string | null;
   has_photo?: boolean; photo_updated_at?: string | null;
   rating_average: number | null; rating_count: number;
   can_view_workouts: boolean; can_view_body: boolean; can_view_photos: boolean; can_view_profile: boolean;
@@ -47,7 +48,18 @@ export function Trainers() {
               <RatingLine average={t.rating_average} count={t.rating_count} />
             </div>
           </div>
-          <button className="ghost" onClick={() => setViewing(t.user_id)}>View profile and leave a review</button>
+          <div className="row">
+            {(t.username || t.telegram_id != null) && (
+              <button
+                type="button"
+                className="secondary fit grow-btn"
+                onClick={() => openTelegramChat(t.username, t.telegram_id)}
+              >
+                Chat on Telegram
+              </button>
+            )}
+            <button type="button" className="ghost fit" onClick={() => setViewing(t.user_id)}>View profile and leave a review</button>
+          </div>
           <p className="muted" style={{ marginTop: 12 }}>What {t.first_name} can see</p>
           {PERMS.map(([key, label]) => (
             <label className="switch" key={key}>

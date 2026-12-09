@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api } from './api';
+import { api, openTelegramChat } from './api';
 import { FORMAT_LABELS, SPECIALIZATION_LABELS } from './fitness';
 import { toJpegBase64, UserAvatar } from './Photos';
 import { placeLine } from './home';
@@ -13,7 +13,7 @@ export interface CoachData {
 interface Rating { count: number; average: number | null; distribution: number[] }
 interface Review { id: string; rating: number; body: string | null; created_at: string; mine: boolean; author: string; verified: boolean }
 interface PublicCoach {
-  coach: { id: string; first_name: string; gym_name: string | null; location: string | null };
+  coach: { id: string; first_name: string; username?: string | null; telegram_id?: string | number | null; gym_name: string | null; location: string | null };
   profile: CoachData; has_photo: boolean; photo_updated_at?: string | null; rating: Rating; reviews: Review[];
   my_review: { rating: number; body: string | null; anonymous: boolean } | null;
   can_review: { allowed: boolean; reason?: string };
@@ -101,6 +101,16 @@ export function CoachProfileView({ id, onClose }: { id: string; onClose: () => v
           <RatingLine average={r.average} count={r.count} />
         </div>
       </div>
+
+      {(coach.username || coach.telegram_id != null) && (
+        <button
+          type="button"
+          className="secondary"
+          onClick={() => openTelegramChat(coach.username, coach.telegram_id)}
+        >
+          Chat on Telegram
+        </button>
+      )}
 
       <p className="chips-inline" style={{ marginTop: 12 }}>
         {p.years_experience != null && <span className="tag">{p.years_experience} {p.years_experience === 1 ? 'year' : 'years'} of experience</span>}

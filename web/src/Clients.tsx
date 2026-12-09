@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, tg } from './api';
+import { api, openTelegramChat, tg } from './api';
 import { Progress } from './Progress';
 import { UserAvatar } from './Photos';
 import { Empty, PageHead } from './ui';
@@ -8,7 +8,8 @@ import { ClientProfile } from './MemberProfile';
 import type { Unit } from './plates';
 
 interface Client {
-  link_id: string; user_id: string; first_name: string; unit: Unit; gym_name: string | null; location: string | null;
+  link_id: string; user_id: string; first_name: string; username: string | null; telegram_id?: string | number | null;
+  unit: Unit; gym_name: string | null; location: string | null;
   has_photo?: boolean; photo_updated_at?: string | null;
   last_workout: string | null; workouts_7d: number | null;
   can_view_workouts: boolean; can_view_body: boolean; can_view_photos: boolean; can_view_profile: boolean;
@@ -71,9 +72,19 @@ export function Clients() {
         <button className="ghost" onClick={() => { setSelected(null); setMsg(''); }}>Back to clients</button>
         <div className="profile" style={{ margin: '8px 0 6px' }}>
           <UserAvatar id={selected.user_id} name={selected.first_name} has={selected.has_photo} version={selected.photo_updated_at} large />
-          <div>
+          <div className="grow">
             <h2>{selected.first_name}</h2>
+            {selected.username && <p className="muted" style={{ margin: '2px 0 0' }}>@{selected.username}</p>}
           </div>
+          {(selected.username || selected.telegram_id != null) && (
+            <button
+              type="button"
+              className="secondary fit"
+              onClick={() => openTelegramChat(selected.username, selected.telegram_id)}
+            >
+              Chat
+            </button>
+          )}
         </div>
         {msg && <p className="notice" role="status">{msg}</p>}
         <ClientProfile clientId={selected.user_id} name={selected.first_name} unit={selected.unit} />
@@ -94,7 +105,7 @@ export function Clients() {
       {clients && clients.length > 0 && (
         <ul className="list">
           {clients.map((c) => (
-            <li key={c.link_id}>
+            <li key={c.link_id} className="pick-row">
               <button className="item" onClick={() => setSelected(c)}>
                 <UserAvatar id={c.user_id} name={c.first_name} has={c.has_photo} version={c.photo_updated_at} />
                 <span className="grow">
@@ -110,6 +121,16 @@ export function Clients() {
                   </span>
                 </span>
               </button>
+              {(c.username || c.telegram_id != null) && (
+                <button
+                  type="button"
+                  className="info"
+                  onClick={() => openTelegramChat(c.username, c.telegram_id)}
+                  aria-label={`Chat with ${c.first_name} on Telegram`}
+                >
+                  Chat
+                </button>
+              )}
             </li>
           ))}
         </ul>

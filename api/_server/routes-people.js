@@ -256,7 +256,7 @@ export function registerPeopleRoutes(app) {
     // A coach's public page: anyone signed in can read it; the review form is only offered to real clients.
     app.get('/api/coaches/:id', async (req) => {
         const { id } = z.object({ id: uuid }).parse(req.params);
-        const coach = (await pool.query(`SELECT id, first_name, gym_name, location, (photo IS NOT NULL) AS has_photo, photo_updated_at
+        const coach = (await pool.query(`SELECT id, first_name, username, telegram_id, gym_name, location, (photo IS NOT NULL) AS has_photo, photo_updated_at
          FROM users WHERE id = $1 AND is_trainer`, [id])).rows[0];
         if (!coach)
             throw new HttpError(404, 'Coach not found');
@@ -264,10 +264,18 @@ export function registerPeopleRoutes(app) {
         const reviews = (await pool.query(`SELECT r.id, r.rating, r.body, r.anonymous, r.created_at, r.client_id, u.first_name
          FROM coach_reviews r JOIN users u ON u.id = r.client_id WHERE r.coach_id = $1 ORDER BY r.created_at DESC LIMIT 30`, [id])).rows;
         const link = (await pool.query(`SELECT status, accepted_at FROM coach_links WHERE trainer_id = $1 AND trainee_id = $2`, [id, req.user.id])).rows[0] ?? null;
+        const isLinkedClient = link?.status === 'active';
         const mine = reviews.find((x) => x.client_id === req.user.id) ?? null;
         const profile = cleanCoachProfile(r ?? {});
         return {
-            coach: { id: coach.id, first_name: coach.first_name, gym_name: profile.gym_name, location: profile.location },
+            coach: {
+                id: coach.id,
+                first_name: coach.first_name,
+                username: isLinkedClient ? coach.username : null,
+                telegram_id: isLinkedClient ? coach.telegram_id : null,
+                gym_name: profile.gym_name,
+                location: profile.location,
+            },
             profile,
             has_photo: Boolean(coach.has_photo),
             photo_updated_at: coach.photo_updated_at ?? null,

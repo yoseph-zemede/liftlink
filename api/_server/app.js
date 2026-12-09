@@ -691,7 +691,7 @@ export function buildApp() {
         }
     });
     app.get('/api/coach/clients', async (req) => {
-        const { rows } = await pool.query(`SELECT cl.id AS link_id, u.id AS user_id, u.first_name, u.username, u.unit, u.gym_name, u.location,
+        const { rows } = await pool.query(`SELECT cl.id AS link_id, u.id AS user_id, u.first_name, u.username, u.telegram_id, u.unit, u.gym_name, u.location,
               (u.photo IS NOT NULL) AS has_photo, u.photo_updated_at,
               cl.can_view_workouts, cl.can_view_body, cl.can_view_photos, cl.can_view_profile, cl.accepted_at,
               CASE WHEN cl.can_view_workouts THEN (SELECT max(started_at) FROM workouts w WHERE w.user_id = u.id) END AS last_workout,
@@ -701,7 +701,7 @@ export function buildApp() {
         return rows;
     });
     app.get('/api/coach/trainers', async (req) => {
-        const { rows } = await pool.query(`SELECT cl.id AS link_id, u.id AS user_id, u.first_name, u.username, cp.gym_name, cp.location,
+        const { rows } = await pool.query(`SELECT cl.id AS link_id, u.id AS user_id, u.first_name, u.username, u.telegram_id, cp.gym_name, cp.location,
               (u.photo IS NOT NULL) AS has_photo, u.photo_updated_at,
               cl.can_view_workouts, cl.can_view_body, cl.can_view_photos, cl.can_view_profile,
               (SELECT round(avg(rating)::numeric, 1) FROM coach_reviews WHERE coach_id = u.id) AS rating_average,

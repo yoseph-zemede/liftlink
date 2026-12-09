@@ -989,6 +989,37 @@ test('API routes: DELETE with content-type application/json and empty body works
         }],
       };
     }
+    if (sql.includes('FROM coach_links cl JOIN users u ON u.id = cl.trainee_id')) {
+      return {
+        rows: [{
+          link_id: ROUTINE_ID, user_id: COACH_ID, first_name: 'Mila', username: 'mila_fit', telegram_id: '777',
+          unit: 'kg', gym_name: null, location: null, has_photo: false, photo_updated_at: null,
+          can_view_workouts: true, can_view_body: false, can_view_photos: false, can_view_profile: false,
+          accepted_at: '2026-12-01T00:00:00Z', last_workout: null, workouts_7d: 0,
+        }],
+      };
+    }
+    if (sql.includes('FROM coach_links cl') && sql.includes('JOIN users u ON u.id = cl.trainer_id')) {
+      return {
+        rows: [{
+          link_id: ROUTINE_ID, user_id: USER_ID, first_name: 'Anna', username: 'anna_coach', telegram_id: '42',
+          gym_name: 'Iron', location: 'City', has_photo: false, photo_updated_at: null,
+          can_view_workouts: true, can_view_body: false, can_view_photos: false, can_view_profile: false,
+          rating_average: 5.0, rating_count: 1,
+        }],
+      };
+    }
+    if (sql.includes('FROM users WHERE id = $1 AND is_trainer')) {
+      return {
+        rows: [{
+          id: USER_ID, first_name: 'Anna', username: 'anna_coach', telegram_id: '42',
+          gym_name: 'Iron', location: 'City', has_photo: false, photo_updated_at: null,
+        }],
+      };
+    }
+    if (sql.includes('SELECT status, accepted_at FROM coach_links')) {
+      return { rows: params[1] === COACH_ID ? [{ status: 'active', accepted_at: '2026-12-01T00:00:00Z' }] : [] };
+    }
     if (sql.includes('SELECT pin_hash, pin_failed_attempts, pin_locked_until FROM users')) {
       const s = pinState.get(String(params[0]));
       return { rows: s ? [s] : [{ pin_hash: null, pin_failed_attempts: 0, pin_locked_until: null }] };
@@ -1370,6 +1401,27 @@ test('API routes: DELETE with content-type application/json and empty body works
   assert.equal(getEx.statusCode, 200);
   assert.equal(getEx.json().media_kind, 'youtube');
   assert.equal(getEx.json().media_url, 'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0&playsinline=1');
+
+  // Trainer <-> trainee Telegram chat metadata
+  const clientsRes = await app.inject({ method: 'GET', url: '/api/coach/clients', headers });
+  assert.equal(clientsRes.statusCode, 200);
+  assert.equal(clientsRes.json()[0].username, 'mila_fit');
+  assert.equal(clientsRes.json()[0].telegram_id, '777');
+
+  const trainersRes = await app.inject({ method: 'GET', url: '/api/coach/trainers', headers: memberHeaders });
+  assert.equal(trainersRes.statusCode, 200);
+  assert.equal(trainersRes.json()[0].username, 'anna_coach');
+  assert.equal(trainersRes.json()[0].telegram_id, '42');
+
+  const linkedCoachRes = await app.inject({ method: 'GET', url: `/api/coaches/${USER_ID}`, headers: memberHeaders });
+  assert.equal(linkedCoachRes.statusCode, 200);
+  assert.equal(linkedCoachRes.json().coach.username, 'anna_coach');
+  assert.equal(linkedCoachRes.json().coach.telegram_id, '42');
+
+  const unlinkedCoachRes = await app.inject({ method: 'GET', url: `/api/coaches/${USER_ID}`, headers });
+  assert.equal(unlinkedCoachRes.statusCode, 200);
+  assert.equal(unlinkedCoachRes.json().coach.username, null);
+  assert.equal(unlinkedCoachRes.json().coach.telegram_id, null);
 
   // Optional 4-digit app lock PIN: set, verify, change, remove, and cooldown on wrong guesses.
   const badPin = await app.inject({ method: 'PUT', url: '/api/me/pin', headers: memberHeaders, payload: { pin: '12ab' } });

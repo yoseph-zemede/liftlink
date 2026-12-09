@@ -45,13 +45,27 @@ export async function api<T = unknown>(path: string, init: { method?: string; bo
 export const haptic = (kind: 'light' | 'success' = 'light') =>
   kind === 'success' ? tg?.HapticFeedback?.notificationOccurred('success') : tg?.HapticFeedback?.impactOccurred('light');
 
+/** Open a direct Telegram chat with a user (by @username when set, or Telegram user ID fallback). */
+export function openTelegramChat(username?: string | null, telegramId?: string | number | null): boolean {
+  const clean = (username ?? '').replace(/^@+/, '').trim();
+  if (clean) {
+    const url = `https://t.me/${encodeURIComponent(clean)}`;
+    if (tg?.openTelegramLink) tg.openTelegramLink(url);
+    else window.open(url, '_blank', 'noopener');
+    return true;
+  }
+  if (telegramId != null && String(telegramId).trim() !== '') {
+    const url = `tg://user?id=${encodeURIComponent(String(telegramId))}`;
+    if (tg) window.location.href = url;
+    else window.open(url, '_blank', 'noopener');
+    return true;
+  }
+  return false;
+}
+
 /** Open the admin-configured Telegram support account from Mini App or web browser. */
 export function openTelegramSupport(username: string) {
-  const clean = username.replace(/^@+/, '').trim();
-  if (!clean) return;
-  const url = `https://t.me/${encodeURIComponent(clean)}`;
-  if (tg?.openTelegramLink) tg.openTelegramLink(url);
-  else window.open(url, '_blank', 'noopener');
+  openTelegramChat(username);
 }
 
 /** Fetches a binary resource (an image) with the normal sign-in header. */
